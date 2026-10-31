@@ -147,6 +147,8 @@ Debug APK 会作为 **Hoshi Debug**（`moe.antimony.hoshi.debug`）安装在官�
 
 从 [Releases](https://github.com/sommepo/hoshi-reader-vn-pause/releases/latest) 安装 debug APK。它会作为 **Hoshi Debug** 安装在官方 Hoshi 旁边。
 
+最新 Release `v1.3.3-push-to-continue` 只包含 Push to Continue。Audiobook 模式、Audiobooks 标签页和 Grammar 标签页尚未发布，请用 `./gradlew assembleDebug` 从源码构建。
+
 若不想要 Push to Continue，请使用[上游 Releases](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest) 中的官方 App。
 
 需要 Android 8.0 或更高版本。

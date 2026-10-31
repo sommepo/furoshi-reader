@@ -153,6 +153,8 @@ The fork can work alongside a self-hosted grammar library (a web page that track
 
 Install the debug APK from [Releases](https://github.com/sommepo/hoshi-reader-vn-pause/releases/latest). It sideloads as **Hoshi Debug** next to official Hoshi.
 
+The latest release, `v1.3.3-push-to-continue`, has Push to Continue only. Audiobook mode, the Audiobooks tab and the Grammar tab are not in a release yet; build them from source with `./gradlew assembleDebug`.
+
 If you do not want Push to Continue, use the official app from [upstream releases](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest).
 
 Requires Android 8.0 or later.
