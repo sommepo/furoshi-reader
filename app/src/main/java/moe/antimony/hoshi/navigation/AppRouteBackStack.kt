@@ -31,9 +31,9 @@ internal fun MutableList<NavKey>.replaceWithTopLevelRoute(
     notifyReaderRouteRemoved(hadReaderRoute, onReaderRouteRemoved)
 }
 
-internal fun MutableList<NavKey>.openReaderRoute(bookId: String) {
+internal fun MutableList<NavKey>.openReaderRoute(bookId: String, skipSyncOnOpen: Boolean = false) {
     replaceWithTopLevelRoute(AppRoute.BooksRoute)
-    add(AppRoute.ReaderRoute(bookId))
+    add(AppRoute.ReaderRoute(bookId = bookId, skipSyncOnOpen = skipSyncOnOpen))
 }
 
 internal fun MutableList<NavKey>.removeReaderRoutes(

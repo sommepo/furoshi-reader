@@ -12,9 +12,6 @@ __HOSHI_PARAGRAPH_SPACING_CSS__
     --hoshi-sasayaki-text-color: __HOSHI_SASAYAKI_TEXT_COLOR__;
     --hoshi-sasayaki-background-color: __HOSHI_SASAYAKI_BACKGROUND_COLOR__;
 }
-html {
-    -webkit-line-box-contain: block glyphs replaced;
-}
 __HOSHI_LAYOUT_CSS__
 img.block-img {
     max-width: var(--hoshi-image-max-width, __HOSHI_IMAGE_MAX_WIDTH_FALLBACK__) !important;
@@ -26,6 +23,36 @@ img.block-img {
     break-inside: avoid !important;
     -webkit-column-break-inside: avoid !important;
     object-fit: contain !important;
+}
+img.block-img[data-hoshi-sized-art] {
+    width: min(var(--hoshi-art-width), var(--hoshi-image-max-width, __HOSHI_IMAGE_MAX_WIDTH_FALLBACK__),
+        calc(var(--hoshi-image-max-height, __HOSHI_IMAGE_MAX_HEIGHT_FALLBACK__) * var(--hoshi-art-ratio))) !important;
+    height: min(var(--hoshi-art-height), var(--hoshi-image-max-height, __HOSHI_IMAGE_MAX_HEIGHT_FALLBACK__),
+        calc(var(--hoshi-image-max-width, __HOSHI_IMAGE_MAX_WIDTH_FALLBACK__) / var(--hoshi-art-ratio))) !important;
+}
+img[class*="gaiji" i],
+img.hoshi-text-color-image {
+    filter: url("#hoshi-gaiji-text-color-filter") !important;
+    mix-blend-mode: normal !important;
+}
+.hoshi-gaiji-fallback {
+    display: inline;
+    font: inherit;
+    vertical-align: baseline;
+    white-space: nowrap;
+    color: inherit;
+}
+.hoshi-gaiji-fallback-single {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 1em;
+    height: 1em;
+    line-height: 1;
+    text-align: center;
+    text-orientation: upright;
+}
+.hoshi-gaiji-fallback::before {
+    content: attr(data-hoshi-gaiji-alt);
 }
 img.block-img.blurred,
 svg.blurred {
@@ -65,6 +92,12 @@ html[data-hoshi-reader-eink-mode="true"] ::highlight(hoshi-selection) {
     text-decoration-thickness: 1.5px;
     text-underline-offset: 2px;
 }
+/* Give inline cues their paint boxes during initial layout. Blink otherwise
+   relays out the chapter when each cue first acquires a background. A transparent
+   outline takes no layout space and preserves the existing span colors below. */
+.hoshi-sasayaki-cue {
+    outline: 1px solid transparent;
+}
 html[data-hoshi-reader-eink-mode="true"] .hoshi-sasayaki-cue.hoshi-sasayaki-active {
     color: inherit !important;
     background-color: transparent !important;
@@ -73,42 +106,25 @@ html:not([data-hoshi-reader-eink-mode="true"]) .hoshi-sasayaki-cue.hoshi-sasayak
     color: var(--hoshi-sasayaki-text-color) !important;
     background-color: var(--hoshi-sasayaki-background-color) !important;
 }
-.hoshi-vn-stage {
-    height: var(--hoshi-reader-visible-height, var(--page-height, 100vh));
-    width: var(--page-width, 100vw);
-    box-sizing: border-box;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--hoshi-text-color);
-    background: var(--hoshi-background-color);
-    writing-mode: inherit;
-}
-.hoshi-vn-screen {
-    box-sizing: border-box;
-    width: 100%;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: inherit;
-    background: inherit;
-    writing-mode: inherit;
-    overflow: hidden;
-}
-.hoshi-vn-content {
-    box-sizing: border-box;
-    max-width: 100%;
-    max-height: 100%;
-    color: inherit;
-    background: inherit;
-    writing-mode: inherit;
-    overflow: hidden;
-}
-[data-hoshi-visual-novel-unrevealed] {
-    visibility: hidden !important;
-}
+::highlight(hoshi-animation) { color: transparent; }
+.hoshi-animation-hidden { visibility: hidden !important; }
 __HOSHI_HIGHLIGHT_COLOR_CSS__
 a {
     color: rgba(66, 108, 245, 1) !important;
+}
+
+ruby.furigana-hidden > rt,
+ruby.furigana-hidden > rp {
+    visibility: hidden !important;
+}
+ruby.furigana-hidden {
+    text-decoration-line: underline !important;
+    text-decoration-style: dotted !important;
+    text-decoration-color: rgba(160, 160, 160, 0.8) !important;
+    text-underline-offset: 0.05em !important;
+}
+
+::highlight(hoshi-search) {
+  background-color: rgba(100, 160, 255, 0.4);
+  color: inherit;
 }

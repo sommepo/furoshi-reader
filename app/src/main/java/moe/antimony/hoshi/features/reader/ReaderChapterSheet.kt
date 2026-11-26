@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.reader
 
+import moe.antimony.hoshi.ui.theme.hoshiSurfaces
+import moe.antimony.hoshi.ui.theme.hoshiContainerOutline
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
+import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -43,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubTocItem
+import moe.antimony.hoshi.epub.readerHrefBase
+import moe.antimony.hoshi.epub.tocCharacterStart
 import moe.antimony.hoshi.ui.hoshiOutlinedTextFieldColors
 import moe.antimony.hoshi.ui.hoshiSingleLineTextFieldLineLimits
 import moe.antimony.hoshi.ui.rememberSyncedTextFieldState
@@ -159,21 +163,26 @@ internal fun ReaderChapterListRow(
     row: ReaderChapterRow,
     progressDisplay: ReaderProgressDisplay,
     onClick: () -> Unit,
+    pageIndex: ReaderPageIndex? = null,
 ) {
     val eInkMode = LocalHoshiEInkMode.current
     val isCurrentEInkRow = eInkMode && row.isCurrent
     val currentRowColor = when {
         isCurrentEInkRow -> MaterialTheme.colorScheme.onSurface
-        row.isCurrent -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+        row.isCurrent -> MaterialTheme.colorScheme.secondaryContainer
         else -> Color.Transparent
     }
     val rowContentColor = if (isCurrentEInkRow) {
         MaterialTheme.colorScheme.surface
+    } else if (row.isCurrent) {
+        MaterialTheme.colorScheme.onSecondaryContainer
     } else {
         MaterialTheme.colorScheme.onSurface
     }
     val rowMetaColor = if (isCurrentEInkRow) {
         MaterialTheme.colorScheme.surface
+    } else if (row.isCurrent) {
+        MaterialTheme.colorScheme.onSecondaryContainer
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -185,6 +194,7 @@ internal fun ReaderChapterListRow(
                 color = currentRowColor,
                 shape = RoundedCornerShape(metrics.chapterRowCornerRadiusDp.dp),
             )
+            .then(if (row.isCurrent) Modifier.hoshiContainerOutline(RoundedCornerShape(metrics.chapterRowCornerRadiusDp.dp)) else Modifier)
             .clickable(onClick = onClick)
             .padding(
                 start = (row.indentLevel * 18).dp,
@@ -203,7 +213,7 @@ internal fun ReaderChapterListRow(
         )
         row.characterCount?.let { count ->
             Text(
-                text = progressDisplay.countText(count),
+                text = pageIndex?.pageAt(count, row.spineIndex, preferSpineStart = true)?.toString() ?: progressDisplay.countText(count),
                 color = rowMetaColor,
                 style = MaterialTheme.typography.bodyMedium,
             )

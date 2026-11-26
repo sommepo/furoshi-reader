@@ -59,6 +59,7 @@ class MainShellUiTest {
                 R.string.settings_profiles,
                 R.string.settings_dictionaries,
                 R.string.settings_anki,
+                R.string.settings_display,
                 R.string.settings_appearance,
                 R.string.settings_behavior,
                 R.string.settings_advanced,
@@ -163,6 +164,10 @@ class MainShellUiTest {
 
     @Test
     fun bookshelfPullRefreshIsEnabledOnlyForLoadedSyncShelfLikeIos() {
+        assertTrue(shouldEnableBookshelfPullRefresh(
+            syncSettings = SyncSettings(enabled = true), authStatus = DriveAuthStatus.RecoveryRequired,
+            hasLoadedBooks = true, isSelecting = false, fileTaskBlocked = false,
+        ))
         assertTrue(
             shouldEnableBookshelfPullRefresh(
                 syncSettings = SyncSettings(enabled = true),
@@ -387,7 +392,8 @@ class MainShellUiTest {
                 ),
             )
 
-            assertEquals(0.25, loadBookProgressById(listOf(entry), repository).getValue("a"), 0.0001)
+            repository.saveMetadata(root, entry.metadata)
+            assertEquals(0.25, loadBookReadingStatesById(listOf(entry), repository).getValue("a").progress, 0.0001)
         } finally {
             filesDir.deleteRecursively()
         }

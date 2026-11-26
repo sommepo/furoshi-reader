@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.anki
 
+import java.net.URI
+import java.net.URLDecoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,6 +13,24 @@ class AnkiDuplicateQueryTest {
         assertEquals(ankiFirstFieldChecksum("食べる"), ankiFirstFieldChecksum("<b>食べる</b>"))
         assertEquals(ankiFirstFieldChecksum(" image.png "), ankiFirstFieldChecksum("""<img src="image.png">"""))
         assertEquals(567984260L, ankiFirstFieldChecksum("食べる"))
+    }
+
+    @Test
+    fun checksumMatchesAnkiNfcForCompatibilityKanji() {
+        // U+FA68 is canonically equivalent to U+96E3, which Anki stores by default.
+        assertEquals(2620585645L, ankiFirstFieldChecksum("あり\uFA68い"))
+        assertEquals(2620585645L, ankiFirstFieldChecksum("<b>あり\uFA68い</b>"))
+    }
+
+    @Test
+    fun checksumMatchesAnkiNfcForDecomposedDakuten() {
+        assertEquals(ankiFirstFieldChecksum("が"), ankiFirstFieldChecksum("か\u3099"))
+    }
+
+    @Test
+    fun checksumDoesNotFoldCompatibilityOnlyDifferences() {
+        assertFalse(ankiFirstFieldChecksum("Ａ") == ankiFirstFieldChecksum("A"))
+        assertFalse(ankiFirstFieldChecksum("ｶﾞ") == ankiFirstFieldChecksum("ガ"))
     }
 
     @Test
@@ -110,15 +130,27 @@ class AnkiDuplicateQueryTest {
     }
 
     @Test
-    fun ankiDroidBrowserIntentTargetsOfficialDeepLink() {
-        val spec = ankiDroidBrowserIntentSpec("\"Expression:食べる\"")
+    fun ankiDroidBrowserDeepLinkPreservesSearchScopeAndSpecialCharacters() {
+        val query = "\"Expression:食べる + & % # ?\" \"note:Lapis\" \"deck:Mining::日本語\""
+        val spec = ankiDroidBrowserIntentSpec(query)
+        val uri = URI(spec.uri)
 
         assertEquals("android.intent.action.VIEW", spec.action)
         assertEquals("com.ichi2.anki", spec.packageName)
-        assertEquals(
-            "anki://x-callback-url/browser?search=%22Expression%3A%E9%A3%9F%E3%81%B9%E3%82%8B%22",
-            spec.uri,
-        )
+        assertEquals("anki", uri.scheme)
+        assertEquals("x-callback-url", uri.host)
+        assertEquals("/browser", uri.path)
+        val parameter = uri.rawQuery.split('&').single().split('=', limit = 2)
+        assertEquals("search", parameter[0])
+        assertEquals(query, URLDecoder.decode(parameter[1], "UTF-8"))
+        assertEquals(null, uri.fragment)
         assertTrue(spec.newTask)
+    }
+
+    @Test
+    fun ankiDroidBrowserDeepLinkTargetsDetectedPackage() {
+        val spec = ankiDroidBrowserIntentSpec("食べる", packageName = "com.ichi2.anki.debug")
+
+        assertEquals("com.ichi2.anki.debug", spec.packageName)
     }
 }

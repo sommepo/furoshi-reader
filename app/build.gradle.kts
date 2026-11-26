@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -10,14 +12,34 @@ val rustProjectDir = file("src/main/rust/hoshiepub")
 val uniffiOutDir = layout.buildDirectory.dir("generated/source/uniffi/main/kotlin").get().asFile
 val rustDebugJniLibsDir = layout.buildDirectory.dir("jniLibs/debug").get().asFile
 val rustReleaseJniLibsDir = layout.buildDirectory.dir("jniLibs/release").get().asFile
-val cargo = System.getenv("HOME") + "/.cargo/bin/cargo"
+val cargo = (System.getenv("CARGO_HOME") ?: (System.getenv("HOME") + "/.cargo")) + "/bin/cargo"
 val androidNdkHome = System.getenv("ANDROID_NDK_HOME") ?: "/opt/homebrew/share/android-ndk"
+val secrets = Properties().apply {
+    val secretsFile = rootProject.file("secrets.properties")
+    if (secretsFile.isFile) secretsFile.inputStream().use { load(it) }
+}
 val releaseKeystorePath = providers.environmentVariable("ANDROID_KEYSTORE_FILE").orNull
 val releaseKeystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+val releaseAbi = providers.gradleProperty("releaseAbi").getOrElse("arm64-v8a")
+require(releaseAbi in listOf("arm64-v8a", "armeabi-v7a", "x86_64"))
 val releaseVersionName = providers.gradleProperty("releaseVersionName").orNull
 val releaseVersionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull()
+val buildCommitSha = providers.gradleProperty("buildCommitSha").orElse(
+    if (rootProject.file(".git").exists()) {
+        providers.exec {
+            workingDir(rootProject.projectDir)
+            commandLine("git", "rev-parse", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim() }
+    } else {
+        providers.provider { "" }
+    }
+).get()
+require(buildCommitSha.isEmpty() || buildCommitSha.matches(Regex("[0-9a-f]{40}"))) {
+    "buildCommitSha must be a full lowercase Git commit SHA."
+}
 if (providers.gradleProperty("releaseVersionCode").isPresent && releaseVersionCode == null) {
     throw GradleException("releaseVersionCode must be an integer.")
 }
@@ -57,15 +79,16 @@ android {
         applicationId = "moe.antimony.hoshi"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10303
-        versionName = "1.3.3"
+        versionCode = 10500
+        versionName = "1.5.0"
         releaseVersionCode?.let { versionCode = it }
         releaseVersionName?.let { versionName = it }
+        buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
             cmake {
-                targets += "hoshidicts_jni"
+                targets += listOf("hoshidicts_jni", "hoshilocalaudio_jni")
             }
         }
     }
@@ -82,6 +105,13 @@ android {
     }
 
     buildTypes {
+        configureEach {
+            val key = "HOSHI_GOOGLE_CLIENT_ID_${name.uppercase()}"
+            val clientId = providers.environmentVariable(key).getOrElse(secrets.getProperty(key, "")).trim()
+            buildConfigField("String", "HOSHI_GOOGLE_CLIENT_ID", "\"$clientId\"")
+            manifestPlaceholders["googleOAuthRedirectScheme"] = clientId.split('.').reversed().joinToString(".")
+                .ifEmpty { "moe.antimony.hoshi.$name.oauth" }
+        }
         debug {
             applicationIdSuffix = ".debug"
             manifestPlaceholders["appLabel"] = "Hoshi Debug"
@@ -94,7 +124,7 @@ android {
             isShrinkResources = true
             manifestPlaceholders["appLabel"] = "Hoshi Reader"
             ndk {
-                abiFilters += listOf("arm64-v8a")
+                abiFilters += listOf(releaseAbi)
             }
             if (isReleaseSigningConfigured) {
                 signingConfig = signingConfigs.getByName("release")
@@ -123,7 +153,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+            version = "3.31.6"
         }
     }
     sourceSets["main"].java.directories.add(uniffiOutDir.absolutePath)
@@ -132,10 +162,16 @@ android {
 }
 
 dependencies {
+    implementation(libs.google.play.services.auth)
+    implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.androidx.browser)
+    implementation(libs.jsoup)
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.appcompat)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.material.color.utilities)
     implementation(libs.androidx.compose.material3.adaptive.navigation.suite)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.compose.ui)
@@ -162,11 +198,16 @@ dependencies {
     implementation(libs.androidx.hilt.work)
     implementation(libs.ankidroid.api)
     implementation(libs.google.dagger.hilt.android)
+    implementation(libs.re2j)
+    implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.kotlinx.serialization.protobuf)
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
     ksp(libs.androidx.hilt.compiler)
     ksp(libs.google.dagger.hilt.android.compiler)
+    testImplementation(libs.mockwebserver)
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     testRuntimeOnly("net.java.dev.jna:jna:${libs.versions.jna.get()}@jar")
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
@@ -261,13 +302,14 @@ val buildRustAndroidRelease by tasks.registering(Exec::class) {
     )
     inputs.dir(rustProjectDir.resolve("src"))
     inputs.property("androidNdkHome", androidNdkHome)
-    outputs.file(rustReleaseJniLibsDir.resolve("arm64-v8a/libhoshiepub.so"))
+    inputs.property("releaseAbi", releaseAbi)
+    outputs.file(rustReleaseJniLibsDir.resolve("$releaseAbi/libhoshiepub.so"))
 
     commandLine(
         cargo,
         "ndk",
         "-t",
-        "arm64-v8a",
+        releaseAbi,
         "-o",
         rustReleaseJniLibsDir.absolutePath,
         "build",

@@ -4,23 +4,29 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
-import java.time.format.TextStyle
-import java.util.Locale
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.di.DefaultDispatcher
 import moe.antimony.hoshi.features.reader.ReaderSettingsRepository
+import moe.antimony.hoshi.features.sync.SyncReloadScheduler
+import moe.antimony.hoshi.R
+import moe.antimony.hoshi.ui.UiText
+import moe.antimony.hoshi.ui.ErrorDiagnosticEvents
+import moe.antimony.hoshi.ui.diagnosticMessage
+import moe.antimony.hoshi.ui.withErrorDetails
 
 @HiltViewModel
 internal class StatisticsViewModel internal constructor(
@@ -39,56 +45,89 @@ internal class StatisticsViewModel internal constructor(
         readerSettingsRepository: ReaderSettingsRepository,
         dateProvider: StatisticsDateProvider,
         @DefaultDispatcher calculationDispatcher: CoroutineDispatcher,
+        statisticsStore: moe.antimony.hoshi.epub.BookStatisticsStore,
+        syncStorage: moe.antimony.hoshi.features.sync.SyncStorage,
     ) : this(
         repository = repository,
         settings = settingsRepository.settings,
         updateSettings = settingsRepository::update,
-        resetMinutes = readerSettingsRepository.settings.map { it.statisticsResetMinutes },
+        resetMinutes = readerSettingsRepository.statisticsResetMinutes,
         dateProvider = dateProvider,
         calculationDispatcher = calculationDispatcher,
         coroutineScope = null,
-    )
+    ) {
+        val syncReload = SyncReloadScheduler(scope, { syncStorage.applyReaderState != null }, ::reload)
+        scope.launch {
+            combine(statisticsStore.changes, syncStorage.booksChanged, resetMinutes) { _, _, _ -> Unit }
+                .collect { syncReload.schedule() }
+        }
+    }
 
     private val scope: CoroutineScope
         get() = coroutineScope ?: viewModelScope
 
     private val snapshot = MutableStateFlow(StatisticsSnapshot(days = emptyList(), availableYears = emptyList()))
-    private val selection = MutableStateFlow(StatisticsSelectionState())
+    private val selection = MutableStateFlow(StatisticsSelectionState(today = dateProvider.currentDate(0)))
     private val isLoading = MutableStateFlow(true)
-    private var currentResetMinutes = 0
     private val _uiState = MutableStateFlow(
         buildStatisticsUiState(
             snapshot = snapshot.value,
             settings = StatisticsTargetSettings(),
             selection = selection.value,
-            today = currentDate(),
             isLoading = true,
         ),
     )
     val uiState: StateFlow<StatisticsUiState> = _uiState.asStateFlow()
     private var reloadJob: Job? = null
     private var reloadGeneration = 0
+    private var observationJob: Job? = null
+    private val loadError = MutableStateFlow<UiText?>(null)
 
     init {
-        scope.launch {
-            combine(snapshot, settings, resetMinutes, selection, isLoading) { snapshot, settings, resetMinutes, selection, isLoading ->
-                currentResetMinutes = resetMinutes
-                withContext(calculationDispatcher) {
-                    buildStatisticsUiState(
-                        snapshot = snapshot,
-                        settings = settings,
-                        selection = selection,
-                        today = currentDate(),
-                        isLoading = isLoading,
-                    )
+        observeSettings()
+    }
+
+    private fun observeSettings() {
+        observationJob = scope.launch {
+            try {
+                coroutineScope {
+                    launch { resetMinutes.collect { refreshCalendar(it) } }
+                    val confirmedSelection = selection.filter { it.resetMinutes != null }
+                    combine(snapshot, settings, confirmedSelection, isLoading) { snapshot, settings, selection, isLoading ->
+                        withContext(calculationDispatcher) {
+                            buildStatisticsUiState(
+                                snapshot = snapshot,
+                                settings = settings,
+                                selection = selection,
+                                isLoading = isLoading,
+                            )
+                        }
+                    }.combine(loadError) { state, error -> state.copy(loadError = error) }.collect { state ->
+                        _uiState.value = state
+                    }
                 }
-            }.collect { state ->
-                _uiState.value = state
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showLoadError(UiText.Resource(R.string.settings_load_failed).withErrorDetails(error))
             }
         }
     }
 
+    private fun showLoadError(message: UiText) {
+        loadError.value = message
+        _uiState.update { it.copy(loadError = message, isLoading = false) }
+    }
+
+    fun dismissLoadError() {
+        loadError.value = null
+        _uiState.update { it.copy(loadError = null) }
+    }
+
     fun reload() {
+        dismissLoadError()
+        refreshCalendar()
+        if (observationJob?.isActive != true) observeSettings()
         val generation = ++reloadGeneration
         reloadJob?.cancel()
         reloadJob = scope.launch {
@@ -97,6 +136,12 @@ internal class StatisticsViewModel internal constructor(
                 val loaded = repository.loadSnapshot()
                 if (generation == reloadGeneration) {
                     snapshot.value = loaded
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (generation == reloadGeneration) {
+                    showLoadError(UiText.Resource(R.string.statistics_operation_failed).withErrorDetails(error))
                 }
             } finally {
                 if (generation == reloadGeneration) {
@@ -108,11 +153,8 @@ internal class StatisticsViewModel internal constructor(
 
     fun onEvent(event: StatisticsEvent) {
         when (event) {
-            is StatisticsEvent.ToggleTargetSettings -> selection.update {
-                it.copy(
-                    expandedTargetEditor = if (it.expandedTargetEditor == event.focus) null else event.focus,
-                )
-            }
+            StatisticsEvent.OpenTargetSettings -> selection.update { it.copy(isTargetEditorVisible = true, targetError = null) }
+            StatisticsEvent.DismissTargetSettings -> selection.update { it.copy(isTargetEditorVisible = false, targetError = null) }
             is StatisticsEvent.SelectDailyTargetType -> updateTargets {
                 it.copy(dailyTargetType = event.type)
             }
@@ -122,187 +164,144 @@ internal class StatisticsViewModel internal constructor(
             is StatisticsEvent.UpdateDailyDurationTargetMinutes -> updateTargets {
                 it.copy(dailyDurationTargetMinutes = event.minutes).coerceStatisticsTargetSettings()
             }
-            is StatisticsEvent.UpdateWeeklyTargetDays -> updateTargets {
-                it.copy(weeklyTargetDays = event.days).coerceStatisticsTargetSettings()
-            }
-            is StatisticsEvent.SelectCalendarWindow -> selection.update { current ->
-                current.copy(
-                    windowSelection = event.window,
-                    rangeMode = StatisticsRangeMode.Year,
-                    anchorDate = anchorForWindow(snapshot.value, event.window, currentDate()),
-                    currentRangeTab = current.currentRangeTab,
-                )
-            }
             is StatisticsEvent.SelectRangeMode -> selection.update { current ->
-                current.copy(
-                    rangeMode = event.mode,
-                    currentRangeTab = current.currentRangeTab.availableFor(event.mode),
-                )
+                current.copy(rangeMode = event.mode, referenceDate = null, selectedBucketKey = null)
             }
-            is StatisticsEvent.SelectCalendarDate -> selection.update { current ->
-                val nextMode = if (current.rangeMode == StatisticsRangeMode.Year) {
-                    StatisticsRangeMode.Day
-                } else {
-                    current.rangeMode
-                }
-                current.copy(
-                    rangeMode = nextMode,
-                    anchorDate = event.date,
-                    currentRangeTab = current.currentRangeTab.availableFor(nextMode),
-                )
-            }
-            is StatisticsEvent.SelectCurrentRangeTab -> selection.update { current ->
-                if (event.tab == CurrentRangeTab.Trend && current.rangeMode == StatisticsRangeMode.Day) {
+            is StatisticsEvent.SelectPeriodPage -> selection.update { current ->
+                val displayed = uiState.value
+                val range = displayed.currentRange
+                if (range.mode != current.rangeMode || event.index !in 0 until range.pageCount) {
                     current
                 } else {
-                    current.copy(currentRangeTab = event.tab)
+                    val referenceDate = if (event.index == range.pageCount - 1) null else {
+                        statisticsPeriodPageAnchor(range.mode, event.index, range.pageCount, displayed.today.date)
+                    }
+                    current.copy(referenceDate = referenceDate, selectedBucketKey = null)
                 }
+            }
+            is StatisticsEvent.SelectTrendBucket -> selection.update { current ->
+                val displayed = uiState.value
+                val valid = event.key == null || displayed.currentRange.trendPoints.any {
+                    it.key == event.key && statisticsTrendBucket(current.rangeMode, it.key)?.start?.isAfter(displayed.today.date) == false
+                }
+                if (valid) current.copy(
+                    selectedBucketKey = event.key.takeUnless { it == current.selectedBucketKey },
+                ) else current
             }
         }
     }
 
-    private fun currentDate(): LocalDate = dateProvider.currentDate(currentResetMinutes)
+    private fun refreshCalendar(resetMinutes: Int? = null) {
+        selection.update { current ->
+            val minutes = resetMinutes ?: current.resetMinutes
+            val today = dateProvider.currentDate(minutes ?: 0)
+            val previousAnchor = current.referenceDate ?: current.today
+            val resetChanged = minutes != current.resetMinutes
+            val currentPeriodRolled = today != current.today &&
+                selectedStatisticsRange(current.rangeMode, previousAnchor, current.today).contains(current.today)
+            val followToday = resetChanged || currentPeriodRolled
+            current.copy(
+                today = today,
+                resetMinutes = minutes,
+                referenceDate = if (followToday) null else current.referenceDate,
+                selectedBucketKey = if (followToday && previousAnchor != today) null else current.selectedBucketKey,
+            )
+        }
+    }
 
     private fun updateTargets(transform: (StatisticsTargetSettings) -> StatisticsTargetSettings) {
         scope.launch {
-            updateSettings { current -> transform(current).coerceStatisticsTargetSettings() }
+            try {
+                updateSettings { current -> transform(current).coerceStatisticsTargetSettings() }
+                selection.update { it.copy(targetError = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                selection.update { it.copy(targetError = UiText.Resource(R.string.statistics_goal_save_failed).withErrorDetails(error)) }
+            }
         }
     }
 }
 
 private data class StatisticsSelectionState(
-    val windowSelection: StatisticsCalendarWindowSelection = StatisticsCalendarWindowSelection(
-        StatisticsCalendarWindowKind.RecentYear,
-    ),
-    val rangeMode: StatisticsRangeMode = StatisticsRangeMode.Year,
-    val anchorDate: LocalDate? = null,
-    val currentRangeTab: CurrentRangeTab = CurrentRangeTab.Overview,
-    val expandedTargetEditor: StatisticsTargetSettingsFocus? = null,
+    val today: LocalDate,
+    val resetMinutes: Int? = null,
+    val rangeMode: StatisticsRangeMode = StatisticsRangeMode.Week,
+    val referenceDate: LocalDate? = null,
+    val selectedBucketKey: String? = null,
+    val isTargetEditorVisible: Boolean = false,
+    val targetError: UiText? = null,
 )
 
 private fun buildStatisticsUiState(
     snapshot: StatisticsSnapshot,
     settings: StatisticsTargetSettings,
     selection: StatisticsSelectionState,
-    today: LocalDate,
     isLoading: Boolean,
 ): StatisticsUiState {
+    val today = selection.today
     val daysByDate = snapshot.days.associateBy { it.date }
-    val windowSelection = selection.windowSelection
-    val windowRange = windowRange(windowSelection, today)
-    val anchor = windowRange.coerce(selection.anchorDate ?: anchorForWindow(snapshot, windowSelection, today))
     val rangeMode = selection.rangeMode
-    val selectedRange = selectedStatisticsRange(rangeMode, anchor, windowRange)
-    val currentTab = selection.currentRangeTab.availableFor(rangeMode)
-    val rangeDays = datesInRange(selectedRange).map { date -> daysByDate[date] ?: emptyDayAggregate(date) }
-    val windowDays = datesInRange(windowRange).map { date -> daysByDate[date] ?: emptyDayAggregate(date) }
-    val heatLevelsByDate = readingHeatLevels(windowDays)
-    val availableWindows = listOf(StatisticsCalendarWindowSelection(StatisticsCalendarWindowKind.RecentYear)) +
-        snapshot.availableYears
-            .distinct()
-            .sortedDescending()
-            .map { year ->
-                StatisticsCalendarWindowSelection(StatisticsCalendarWindowKind.FixedYear, year)
-            }
-    val rangeSummary = aggregateRange(rangeDays, settings)
-    val trendPoints = if (currentTab == CurrentRangeTab.Trend) {
-        trendPoints(rangeMode, selectedRange, rangeDays)
-    } else {
-        emptyList()
-    }
-    val distributionRows = if (currentTab == CurrentRangeTab.Distribution) {
-        distributionRows(rangeDays, settings)
-    } else {
-        emptyList()
-    }
+    val activity = snapshot.days.filter { it.isActiveReadingDay() && !it.date.isAfter(today) }
+    val firstDate = activity.minOfOrNull { it.date } ?: today
+    val earliestPeriod = selectedStatisticsRange(rangeMode, firstDate, today, firstDate).start
+    val anchor = minOf(selection.referenceDate ?: today, today).coerceAtLeast(earliestPeriod)
+    val selectedRange = selectedStatisticsRange(rangeMode, anchor, today, firstDate)
+    val pageCount = statisticsPeriodPageCount(rangeMode, firstDate, today)
+    val selectedPage = (pageCount - statisticsPeriodPageCount(rangeMode, anchor, today)).coerceIn(0, pageCount - 1)
+    val heatLevels = readingHeatLevels(activity)
+    val rangeDays = activity.filter { selectedRange.contains(it.date) }
+    val rangeSummary = overviewRangeSummary(snapshot.days, settings, rangeMode, anchor, today)
+    val trendPoints = trendPoints(rangeMode, selectedRange, rangeDays)
+    val selectedBucket = selection.selectedBucketKey?.let { statisticsTrendBucket(rangeMode, it) }
+        ?.takeIf { !it.end.isBefore(selectedRange.start) && !it.start.isAfter(selectedRange.end) && !it.start.isAfter(today) }
+    val detailDays = selectedBucket?.let { bucket -> rangeDays.filter { bucket.contains(it.date) } } ?: rangeDays
+    val distributionRows = distributionRows(detailDays)
     return StatisticsUiState(
         isLoading = isLoading,
         today = todaySummary(daysByDate, today, settings),
-        week = currentWeekSummary(snapshot.days, today, settings),
         settings = StatisticsTargetSettingsUi(
             values = settings.coerceStatisticsTargetSettings(),
-            expandedEditor = selection.expandedTargetEditor,
+            isEditorVisible = selection.isTargetEditorVisible,
+            error = selection.targetError,
         ),
-        calendar = StatisticsCalendarUi(
-            windowSelection = windowSelection,
-            availableWindows = availableWindows,
-            windowRange = windowRange,
-            rangeMode = rangeMode,
-            anchorDate = anchor,
-            selectedRange = selectedRange,
-            selectedRangeTitle = selectedRange.title(rangeMode, windowSelection),
-            days = windowDays.map { aggregate ->
-                val ratio = aggregate.targetRatio(settings)
-                StatisticsCalendarDayUi(
-                    date = aggregate.date,
-                    heatLevel = heatLevelsByDate[aggregate.date] ?: 0,
-                    characters = aggregate.totalCharacters,
-                    readingSeconds = aggregate.readingSeconds,
-                    targetPercent = (ratio * 100.0).toInt(),
-                    targetMet = ratio >= 1.0,
-                    inSelectedRange = rangeMode != StatisticsRangeMode.Year && selectedRange.contains(aggregate.date),
-                    isAnchor = rangeMode != StatisticsRangeMode.Year && aggregate.date == anchor,
-                )
-            },
+        heatmap = StatisticsHeatmapUi(
+            windowRange = StatisticsDateRange(statisticsStartOfWeek(firstDate), today),
+            days = activity.map { StatisticsHeatmapDayUi(it.date, heatLevels[it.date] ?: 0) },
         ),
         currentRange = CurrentRangeStatisticsUi(
             mode = rangeMode,
-            selectedTab = currentTab,
-            title = selectedRange.title(rangeMode, windowSelection),
-            summary = rangeSummary,
+            range = selectedRange,
+            pageCount = pageCount,
+            selectedPage = selectedPage,
+            chartPages = (maxOf(0, selectedPage - 1)..minOf(pageCount - 1, selectedPage + 1)).associateWith { page ->
+                val pageAnchor = statisticsPeriodPageAnchor(rangeMode, page, pageCount, today)
+                val pageRange = selectedStatisticsRange(rangeMode, pageAnchor, today, firstDate)
+                StatisticsChartPage(
+                    points = trendPoints(rangeMode, pageRange, activity.filter { pageRange.contains(it.date) }),
+                    averageSeconds = overviewRangeSummary(activity, settings, rangeMode, pageAnchor, today).averageReadingSecondsPerBucket,
+                )
+            },
+            summary = if (selectedBucket != null) aggregateRange(detailDays, settings) else rangeSummary,
+            selectedBucket = selectedBucket,
+            trendAverageSeconds = rangeSummary.averageReadingSecondsPerBucket,
+            periodChangePercent = rangeSummary.averageReadingTimeChangePercent,
             trendPoints = trendPoints,
             distributionRows = distributionRows,
         ),
+        history = statisticsHistorySummary(snapshot.days, today, settings),
         emptyState = StatisticsEmptyState(
             hasAnyStatistics = snapshot.days.isNotEmpty(),
             hasPartialReadError = snapshot.skippedCorruptBookIds.isNotEmpty(),
+            readError = snapshot.readErrors.takeIf { it.isNotEmpty() }?.let { errors ->
+                UiText.Joined(listOf(UiText.Resource(R.string.statistics_partial_unavailable)) + errors.map { (id, error) ->
+                    ErrorDiagnosticEvents.buffer.record(
+                        UiText.Joined(listOf(UiText.Resource(R.string.statistics_partial_unavailable), UiText.Literal(id))),
+                        error,
+                    )
+                    UiText.Literal("$id: ${error.diagnosticMessage()}")
+                })
+            },
         ),
     )
 }
-
-private fun anchorForWindow(
-    snapshot: StatisticsSnapshot,
-    windowSelection: StatisticsCalendarWindowSelection,
-    today: LocalDate,
-): LocalDate {
-    val range = windowRange(windowSelection, today)
-    return snapshot.days
-        .asSequence()
-        .map { it.date }
-        .filter(range::contains)
-        .maxOrNull()
-        ?: range.end
-}
-
-private fun windowRange(
-    selection: StatisticsCalendarWindowSelection,
-    today: LocalDate,
-): StatisticsDateRange =
-    when (selection.kind) {
-        StatisticsCalendarWindowKind.RecentYear -> recentYearStatisticsWindow(today)
-        StatisticsCalendarWindowKind.FixedYear -> fixedYearStatisticsWindow(selection.year ?: today.year, today)
-    }
-
-private fun CurrentRangeTab.availableFor(mode: StatisticsRangeMode): CurrentRangeTab =
-    if (mode == StatisticsRangeMode.Day && this == CurrentRangeTab.Trend) {
-        CurrentRangeTab.Overview
-    } else {
-        this
-    }
-
-private fun StatisticsDateRange.title(
-    mode: StatisticsRangeMode,
-    windowSelection: StatisticsCalendarWindowSelection,
-): String =
-    when (mode) {
-        StatisticsRangeMode.Year -> when (windowSelection.kind) {
-            StatisticsCalendarWindowKind.RecentYear -> "Recent year"
-            StatisticsCalendarWindowKind.FixedYear -> "${windowSelection.year ?: start.year}"
-        }
-        StatisticsRangeMode.Month -> "${start.year}-${start.monthValue}"
-        StatisticsRangeMode.Week -> "${start.monthValue}/${start.dayOfMonth}-${end.monthValue}/${end.dayOfMonth}"
-        StatisticsRangeMode.Day -> {
-            val weekday = start.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
-            "${start.monthValue}/${start.dayOfMonth} $weekday"
-        }
-    }

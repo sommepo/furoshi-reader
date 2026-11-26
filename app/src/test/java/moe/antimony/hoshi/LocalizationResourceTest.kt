@@ -98,7 +98,8 @@ class LocalizationResourceTest {
             .filterValues { it.translatable }
             .flatMap { (name, value) ->
                 forbiddenTerms
-                    .filter { term -> value.value.contains(term) }
+                    // TTS pitch is acoustic pitch, not the dictionary's Japanese pitch accent.
+                    .filter { term -> value.value.contains(term) && !(name == "tts_pitch" && term == "音高") }
                     .map { term -> "$name contains $term" }
             } + zhResources.arrays.flatMap { (name, items) ->
             items.flatMapIndexed { index, item ->
@@ -122,8 +123,21 @@ class LocalizationResourceTest {
         assertEquals("Top Safe Area", defaultResources.strings.getValue("reader_appearance_top_safe_area").value)
         assertEquals("顶部安全区", zhResources.strings.getValue("reader_appearance_top_safe_area").value)
         assertEquals("段落间距", zhResources.strings.getValue("reader_appearance_paragraph_spacing").value)
+        assertEquals("System Serif", defaultResources.strings.getValue("reader_appearance_font_system_serif").value)
+        assertEquals("System Sans Serif", defaultResources.strings.getValue("reader_appearance_font_system_sans_serif").value)
+        assertEquals("系统衬线体", zhResources.strings.getValue("reader_appearance_font_system_serif").value)
+        assertEquals("系统无衬线体", zhResources.strings.getValue("reader_appearance_font_system_sans_serif").value)
+        assertEquals("变体", zhResources.strings.getValue("reader_appearance_font_variant").value)
         assertEquals("Profile", zhResources.strings.getValue("settings_profiles").value)
         assertEquals("Profile", zhResources.strings.getValue("profiles_title").value)
+        assertEquals(
+            "{selected-glossary} Fallback",
+            defaultResources.strings.getValue("anki_selected_glossary_fallback").value,
+        )
+        assertEquals(
+            "{selected-glossary} 默认值",
+            zhResources.strings.getValue("anki_selected_glossary_fallback").value,
+        )
         assertEquals(
             "新 Profile 会基于当前启用 Profile 拷贝一份设置。",
             zhResources.strings.getValue("profiles_create_copy_settings_note").value,
@@ -131,27 +145,11 @@ class LocalizationResourceTest {
     }
 
     @Test
-    fun visualNovelReaderSettingsUseConciseLabels() {
-        val defaultResources = readStringResources(File(resDir, "values/strings.xml"))
-        val zhResources = readStringResources(File(resDir, "values-zh-rCN/strings.xml"))
-
-        assertEquals("Text Reveal Speed", defaultResources.strings.getValue("reader_visual_novel_reveal_speed").value)
-        assertEquals("Instant", defaultResources.strings.getValue("reader_visual_novel_reveal_speed_instant").value)
-        assertEquals("Screen Content", defaultResources.strings.getValue("reader_visual_novel_screen_mode").value)
-        assertEquals("Block", defaultResources.strings.getValue("reader_visual_novel_screen_mode_block").value)
-        assertEquals("Sentences", defaultResources.strings.getValue("reader_visual_novel_screen_mode_sentences").value)
-        assertEquals("Sentences per Screen", defaultResources.strings.getValue("reader_visual_novel_sentences_per_screen").value)
-        assertEquals("Keep Dialogue Together", defaultResources.strings.getValue("reader_visual_novel_preserve_dialogue").value)
-        assertEquals("Tap Blank Area to Advance", defaultResources.strings.getValue("reader_visual_novel_click_advance").value)
-
-        assertEquals("文字显示速度", zhResources.strings.getValue("reader_visual_novel_reveal_speed").value)
-        assertEquals("立即", zhResources.strings.getValue("reader_visual_novel_reveal_speed_instant").value)
-        assertEquals("屏幕内容", zhResources.strings.getValue("reader_visual_novel_screen_mode").value)
-        assertEquals("按段落", zhResources.strings.getValue("reader_visual_novel_screen_mode_block").value)
-        assertEquals("按句子", zhResources.strings.getValue("reader_visual_novel_screen_mode_sentences").value)
-        assertEquals("每屏句数", zhResources.strings.getValue("reader_visual_novel_sentences_per_screen").value)
-        assertEquals("对话保持同屏", zhResources.strings.getValue("reader_visual_novel_preserve_dialogue").value)
-        assertEquals("点击空白处前进", zhResources.strings.getValue("reader_visual_novel_click_advance").value)
+    fun paragraphReaderLabelsAreLocalized() {
+        val en = readStringResources(File(resDir, "values/strings.xml"))
+        val zh = readStringResources(File(resDir, "values-zh-rCN/strings.xml"))
+        assertEquals("Paragraph Mode", en.strings.getValue("reader_paragraph_mode").value)
+        assertEquals("点击空白处前进", zh.strings.getValue("reader_paragraph_click_advance").value)
     }
 
     @Test
@@ -178,27 +176,14 @@ class LocalizationResourceTest {
     }
 
     @Test
-    fun statisticsDurationUnitsUseFullWords() {
+    fun statisticsDayUnitsUseFullWords() {
         val defaultResources = readStringResources(File(resDir, "values/strings.xml"))
         val zhResources = readStringResources(File(resDir, "values-zh-rCN/strings.xml"))
 
         assertEquals("%1\$d day", defaultResources.plurals.getValue("statistics_days_value").items.getValue("one"))
         assertEquals("%1\$d days", defaultResources.plurals.getValue("statistics_days_value").items.getValue("other"))
-        assertEquals("%1\$d week", defaultResources.plurals.getValue("statistics_weeks_value").items.getValue("one"))
-        assertEquals("%1\$d weeks", defaultResources.plurals.getValue("statistics_weeks_value").items.getValue("other"))
         assertEquals("%1\$d 天", zhResources.plurals.getValue("statistics_days_value").items.getValue("one"))
         assertEquals("%1\$d 天", zhResources.plurals.getValue("statistics_days_value").items.getValue("other"))
-        assertEquals("%1\$d 周", zhResources.plurals.getValue("statistics_weeks_value").items.getValue("one"))
-        assertEquals("%1\$d 周", zhResources.plurals.getValue("statistics_weeks_value").items.getValue("other"))
-    }
-
-    @Test
-    fun statisticsCurrentRangeTitleNamesSelectedRange() {
-        val defaultResources = readStringResources(File(resDir, "values/strings.xml"))
-        val zhResources = readStringResources(File(resDir, "values-zh-rCN/strings.xml"))
-
-        assertEquals("Selected Range", defaultResources.strings.getValue("statistics_current_range").value)
-        assertEquals("所选范围", zhResources.strings.getValue("statistics_current_range").value)
     }
 
     @Test

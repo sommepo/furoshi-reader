@@ -1,65 +1,41 @@
-  collectSasayakiCueRanges: function(cues) {
-    var cueRanges = new Map();
-    if (!cues.length) return [];
-    var index = 0;
-    var current = cues[0];
-    var start = current.start;
-    var end = start + current.length;
-    var cursor = 0;
-    var segment = null;
-    var flushSegment = function(node) {
-      if (!segment) return;
-      var ranges = cueRanges.get(segment.id) || [];
-      ranges.push({ node: node, start: segment.start, end: segment.end });
-      cueRanges.set(segment.id, ranges);
-      segment = null;
-    };
-    var advanceCue = function() {
-      index += 1;
-      current = cues[index];
-      if (current) {
-        start = current.start;
-        end = start + current.length;
+  sasayakiRootForCue: function(cue) {
+    if (!this.chapterRoot) return document.body;
+    return Number.isInteger(cue?.chapterIndex) ? this.chapterRoot(cue.chapterIndex) :
+      (this.sasayakiRoot || this.chapterRoot());
+  },
+  selectSasayakiChapter: function(cue) {
+    var root = this.sasayakiRootForCue(cue);
+    if (root !== this.sasayakiRoot) {
+      if (this.sasayakiRoot) {
+        this.resetSasayakiCues();
+        this.chapterIndexes?.delete(this.sasayakiRoot);
+        this.appliedCueJson = null;
       }
-    };
-    var walker = this.createWalker();
-    var node;
-    while (current && (node = walker.nextNode())) {
-      var text = node.textContent;
-      var i = 0;
-      while (i < text.length && current) {
-        var char = String.fromCodePoint(text.codePointAt(i));
-        var next = i + char.length;
-        if (this.isMatchableChar(char)) {
-          if (cursor >= start && cursor < end) {
-            if (!segment) {
-              segment = { id: current.id, start: i, end: next };
-            } else {
-              segment.end = next;
-            }
-          } else {
-            flushSegment(node);
-          }
-          cursor += 1;
-          if (cursor === end) {
-            flushSegment(node);
-            advanceCue();
-          }
-        } else if (segment) {
-          segment.end = next;
-        } else if (cursor > start && cursor < end) {
-          segment = { id: current.id, start: i, end: next };
-        }
-        i = next;
-      }
-      flushSegment(node);
+      this.sasayakiRoot = root;
     }
+  },
+  collectSasayakiCueRanges: function(cues) {
+    if (!cues.length) return [];
+    var entries = [];
+    var root = this.sasayakiRootForCue(cues[0]);
+    if (!root) return [];
+    var walker = this.createWalker(root);
+    var node;
+    while (node = walker.nextNode()) entries.push({ node: node, text: node.textContent });
+    var domText = window.hoshiReaderDomText;
+    var index = domText.createSasayakiTextIndex(root, entries);
     return cues.map(function(cue) {
-      return { id: cue.id, ranges: cueRanges.get(cue.id) || [] };
+      return { id: cue.id, ranges: domText.sasayakiSegments(index, index.range(cue.start, cue.length)) };
     });
   },
-   applySasayakiCues: function(cues) {
+   applySasayakiCues: function(cues, rebuildOffsets = true) {
+     this.selectSasayakiChapter(cues[0]);
+     var cueJson = JSON.stringify(cues);
+     if (this.appliedCueJson === cueJson) return;
+     window.hoshiParagraph?.finishTextAnimation();
+     this.appliedCueJson = cueJson;
      var activeCueId = this.activeCueId;
+     var hadInlineTargets = this.cueWrappers.size > 0;
      this.resetSasayakiCues();
      var cueRanges = this.collectSasayakiCueRanges(cues);
      this.rememberSasayakiCueSources(cueRanges);
@@ -67,25 +43,28 @@
        this.cueGeometryRanges = this.buildSasayakiGeometryRanges(cueRanges);
      }
      this.prepareSasayakiInlineTargets(cueRanges);
-     this.buildNodeOffsets();
+     if ((hadInlineTargets || this.cueWrappers.size > 0) && rebuildOffsets) this.buildNodeOffsets(this.sasayakiRoot);
      if (activeCueId && this.hasSasayakiCueTarget(activeCueId)) {
        this.activeCueId = activeCueId;
        this.refreshSasayakiCuePresentation();
      }
    },
   wrapSasayakiCue: function(cue) {
+    this.selectSasayakiChapter(cue);
     if (this.isEInkMode()) {
       this.ensureSasayakiCueGeometry(cue);
       return this.cueGeometryRanges.get(cue.id) || [];
     }
      var existing = this.sasayakiInlineTargetsForCue(cue.id);
-     if (existing.length) return existing;
+     // Paragraph reveal retains text-node offsets. Install its chapter cues before
+     // restore, as on iOS; following must never split those nodes underneath it.
+     if (existing.length || window.hoshiParagraph?.enabled) return existing;
      var cueRanges = this.collectSasayakiCueRanges([cue]);
      this.rememberSasayakiCueSources(cueRanges);
      var geometryRanges = this.buildSasayakiGeometryRanges(cueRanges).get(cue.id) || [];
      if (geometryRanges.length) this.cueGeometryRanges.set(cue.id, geometryRanges);
      this.prepareSasayakiInlineTargets(cueRanges);
-    this.buildNodeOffsets();
+    this.buildNodeOffsets(this.sasayakiRoot);
     return this.sasayakiInlineTargetsForCue(cue.id);
   },
   wrapSasayakiCueRanges: function(cueRanges) {
@@ -125,7 +104,7 @@
                (this.cueWrappers.get(cueId) || []).length > 0;
            },
            ensureSasayakiInlineTargetsForCue: function(cueId) {
-             if (this.isEInkMode()) return;
+             if (this.isEInkMode() || window.hoshiParagraph?.enabled) return;
              var source = this.cueSourceRanges.get(cueId);
              if (!source) return;
              if (!this.sasayakiInlineTargetsForCue(cueId).length) {
@@ -157,6 +136,7 @@
   },
   ensureSasayakiCueGeometry: function(cue) {
     if (!cue) return;
+    this.selectSasayakiChapter(cue);
     var cueId = typeof cue === 'string' ? cue : cue.id;
     if (!cueId) return;
     var existing = this.cueGeometryRanges.get(cueId);
@@ -229,20 +209,20 @@
        this.applyInlineSasayakiCue(this.activeCueId);
      }
    },
-  sasayakiMediaElements: function() {
-    return Array.from(document.body.querySelectorAll('img, svg, image, video, canvas, picture, table, iframe, object, embed')).filter(function(element) {
-      var tag = String(element.tagName || '').toLowerCase();
-      if (tag === 'img' && (element.classList.contains('gaiji') || element.classList.contains('gaiji-line'))) return false;
+  sasayakiMediaElements: function(scope = document.body) {
+    var roots = Array.isArray(scope) ? scope : [scope];
+    return roots.flatMap(root => Array.from(root.querySelectorAll('img, svg, image, video, canvas, picture, table, iframe, object, embed'))).filter(function(element) {
+      if (!window.hoshiReaderMediaSemantics.shouldHoldMedia(element)) return false;
       var rect = element.getBoundingClientRect();
       return rect && rect.width > 0 && rect.height > 0;
     });
   },
-  sasayakiMediaStopsBetween: function(startScroll, endScroll, includeStartBoundary, includeEndBoundary) {
+  sasayakiMediaStopsBetween: function(startScroll, endScroll, includeStartBoundary, includeEndBoundary, scope) {
     if (includeEndBoundary === undefined) includeEndBoundary = includeStartBoundary;
     var forward = startScroll <= endScroll;
     var seen = new Set();
     var stops = [];
-    var elements = this.sasayakiMediaElements();
+    var elements = this.sasayakiMediaElements(scope);
     for (var i = 0; i < elements.length; i++) {
       var scroll = this.sasayakiMediaScrollForElement(elements[i]);
       if (scroll === null || scroll === undefined) continue;

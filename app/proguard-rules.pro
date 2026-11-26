@@ -37,3 +37,8 @@
 
 # JNA also ships desktop AWT integration classes that are unused on Android.
 -dontwarn java.awt.**
+
+# FFmpeg transcription JNI entry points use the bridge class name.
+-keep class moe.antimony.hoshi.features.sasayaki.transcription.NativeSasayakiAudio { *; }
+
+-keep class moe.antimony.hoshi.features.sasayaki.transcription.NakuruNative** { *; }

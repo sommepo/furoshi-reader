@@ -1,394 +1,230 @@
-# Validation Guide
+# Agent Validation and Automation
 
-This file contains durable validation policy for Hoshi Reader Android. Update it
-only when validation requirements, test data, or stable manual QA flows change.
+Use the checks that match the change. Test code and scripts own fixture parameters
+and assertions. See the [maintenance rules](../AGENTS.md#validation-维护规则) before
+adding to this guide.
 
-## Required Commands
+## Choose and run checks
 
-Before claiming implementation complete, run:
+Run focused behavior tests while working, then the applicable completion checks
+from the repository root.
 
-```bash
-./gradlew test
-./gradlew assembleDebug
-```
+| Change | Completion checks |
+| --- | --- |
+| Documentation only | `git diff --check`. Verify paths, anchors and commands against their owners. Preserve release headings and issue links when editing changelog. |
+| App code, data or architecture implementation | `./gradlew test` and `./gradlew assembleDebug` |
+| Reader/popup/selection web assets | Also `node --test app/src/test/js/*.test.mjs`. Use real WebView evidence for painting, geometry and native gestures. |
+| Resources, manifest, UI wiring, packaging or framework integration | Also `./gradlew lint` |
+| Visible strings | Also `./gradlew :app:testDebugUnitTest --tests moe.antimony.hoshi.LocalizationResourceTest` |
+| SDK/ABI/signing/native packaging or release behavior | Also `./gradlew :app:assembleRelease`. Inspect affected APK libraries, version, signature and build commit. |
+| Release workflows or publisher tools | `actionlint`, `python3 -m pip install -r tools/tests/requirements.txt`, then `python3 -m unittest discover -s tools/tests -p 'test_*.py'` |
+| Transcription runtime packaging | `python3 tools/build-transcription-audio.py --check` and the [component checks](#transcription-components) below |
 
-Run lint when changing resources, manifest, UI, packaging, or release-facing
-build behavior:
+Use the variant task for JVM test filtering, for example
+`./gradlew :app:testDebugUnitTest --tests moe.antimony.hoshi.features.reader.ReaderPaginationScriptsTest`.
+Find tests with `rg --files app/src/test/java app/src/test/js app/src/androidTest/java tools/tests`.
+Build inputs and CI checks are in [app/build.gradle.kts](../app/build.gradle.kts)
+and [android-ci.yml](../.github/workflows/android-ci.yml).
 
-```bash
-./gradlew lint
-```
+## Test and fixture pitfalls
 
-Run a release build when changing `minSdk`, `targetSdk`, `compileSdk`, ABI
-filters, signing, native packaging, or other release packaging behavior:
+- Assert behavior, state and operation counts. Parse manifest, resource and build
+  declarations when checking their structure.
+- CI uses generated or tracked fixtures. Check availability before using optional
+  local samples under ignored `testdata/`.
+- If Kotlin/FIR lint reports a missing generated release Hilt source during a
+  combined run, finish `./gradlew :app:assembleRelease` first, then run
+  `./gradlew lint` separately. Hilt regeneration can invalidate lint's source snapshot.
+- Tests that replace `Dispatchers.Main` must cancel and join the ViewModel scope
+  before `resetMain()`. Late callbacks can fail unrelated tests.
+- MockWebServer WebSockets must answer `onClosing` with `webSocket.close(code, reason)`
+  for teardown. Bind server and client DNS to IPv4 loopback when IPv6 fallback
+  could mask an intended connection failure.
+- Duplicate English strings with different contexts need matching `comment`
+  attributes on every duplicate in both language resource files.
+- For [error paths](ARCHITECTURE.md#errors-and-diagnostics), inject test-owned
+  failures with nested causes and observe both visible state and diagnostic events.
+  Check that cancellation and form validation leave runtime history intact.
 
-```bash
-./gradlew :app:assembleRelease
-```
+## Device execution without data loss
 
-For `minSdk` changes, validate both the newly admitted Android version when
-available and an existing supported Android 9+ device path. Preserve app data
-for existing-user checks, compare release APK structure when packaging output
-changes, and keep older-version compatibility fixes guarded so Android 9+
-behavior stays on the existing path.
+- Select the intended serial and package. Preserve installed data and preferences
+  and use only test-owned files. Any exception requires explicit authorization
+  and a disposable device.
+- Reserve `connectedDebugAndroidTest`, `connectedAndroidTest`, `installDebugAndroidTest`
+  and other reinstall or cleanup tasks for authorized disposable devices. Build
+  APKs separately, install with `adb install -r`, and stop on an app ID or signature mismatch.
+- Review setup and teardown and run only the intended class or method. Use scratch
+  stores, media and test credentials. Use DocumentsUI or an authorized `content://`
+  URI for SAF imports, with copies of samples under Downloads if needed.
+- Keep the device unlocked and the screen on for UI/focus tests. Resolve labels
+  in the current app language.
 
-For a single JVM unit test, do not use `./gradlew test --tests ...`; the
-`:app:test` aggregate task does not support filtering. Use:
-
-```bash
-./gradlew :app:testDebugUnitTest --tests fully.qualified.TestClassName
-./gradlew :app:testDebugUnitTest --tests fully.qualified.TestClassName.testMethodName
-```
-
-For localization changes, run:
-
-```bash
-./gradlew :app:testDebugUnitTest --tests moe.antimony.hoshi.LocalizationResourceTest
-```
-
-For reader web asset changes, run the focused JavaScript tests:
-
-```bash
-node --test app/src/test/js/*.test.mjs
-```
-
-## Device And Emulator Safety
-
-- Preserve app data by default.
-- Do not run `connectedDebugAndroidTest`, `connectedAndroidTest`,
-  `installDebugAndroidTest`, or any connected instrumentation task that clears,
-  reinstalls, or uninstalls app data unless the user explicitly permits a
-  disposable device.
-- EPUB import must use DocumentsUI or an equivalent authorized `content://` URI.
-  Do not use `file:///sdcard/...` or shell-created unauthorized content URIs.
-- Command-line setup may push samples to emulator Downloads before selecting
-  them through DocumentsUI.
-- Use a clean disposable emulator only when the target explicitly requires first
-  launch, empty-library, duplicate-import, migration, or corrupted-data coverage.
-
-## Test Data
-
-- EPUB: `testdata/test.epub`, `testdata/test2.epub`.
-- Stored ZIP data descriptor and Kadokawa-like spine regression: generated by
-  `EpubBookParserTest`; do not depend on ignored local `testdata/` files.
-- Dictionaries: `testdata/JMdict_english.zip`, `testdata/MK3.zip`,
-  `testdata/freq.zip`, `testdata/pitch.zip`.
-- Font: `testdata/KleeOne-SemiBold.ttf`.
-- Sasayaki: `testdata/test.srt`, `testdata/test.m4b`,
-  `testdata/opus_test.opus`. Unit tests generate tracked M4B and Ogg Opus
-  fixtures instead of depending on these ignored local files.
-
-## Reader And Lookup
-
-Reader work should compare against
-`reference/Hoshi-Reader-iOS/Features/Reader/ReaderWebView/ReaderWebView.swift`
-and the matching JS/CSS before adding Android-specific behavior.
-
-When manually validating reader and lookup flows, do not assume app launch opens
-the reader. Cold start lands on Bookshelf; tap a book cover to enter Reader
-unless the test explicitly restores an existing Reader route. Do not long-press
-reader text for lookup. Hoshi lookup opens from a single tap on reader text; long
-press is for native selection/highlight-style flows when those are under test.
-
-Manual reader validation should cover:
-
-- cover image pages and multi-image illustration pages.
-- paginated, continuous, and VN modes in vertical and horizontal writing.
-- VN block and sentence screens, reveal speed 0/45/120, blank-area click
-  advance, text lookup taps, links, images, restore, and chapter boundaries.
-- VN cross-screen lookup with a word split at the current-screen boundary:
-  verify the lookup text continues into later screens, the mined sentence
-  includes the complete source sentence, `sentenceOffset`/Sasayaki alignment
-  stays chapter-relative, and the underline/popup anchor uses only the visible
-  current-screen intersection. Repeat for block and sentence modes, large-font
-  viewport splitting, horizontal and vertical writing, ruby and supplementary
-  characters, and both incomplete and completed reveal.
-- long text page turns, chapter-list jumps into mid-book chapters, and bookmark
-  restore.
-- paginated and VN swipe thresholds below, at, and above the default value;
-  verify zero disables both normal and fast swipe page turns while Page Up/Down
-  and enabled volume-key turns still work. With a nonzero threshold, press at
-  one position, add a second finger elsewhere, then release the first finger;
-  the pointer handoff must not turn the page or suppress the next single-finger
-  tap/lookup.
-- Contents with nested and percent-encoded TOC fragments that share one XHTML
-  file: verify distinct row positions/current selection, current-chapter
-  centering without first flashing the default list position when the chapter
-  tab opens, true chapter progress and time remaining, jump/restore behavior,
-  and Gallery first-appearance order. After scrolling away, current-row updates
-  must not reposition the open list; switching away from Chapters and back must
-  center the then-current row once again.
-  Include duplicate, gaiji, SVG, missing, and absent images; Gallery items must
-  open the existing fullscreen copy/save/share viewer. Verify the tabs appear as
-  Chapters, Highlights, Gallery, Search and none of their scrolling content
-  stretches or glows past either edge.
-- forward and backward chapter boundaries, including reverse landing at the
-  previous chapter end.
-- page progress monotonicity, per-page progress updates, and restore landing
-  inside large text nodes.
-- lookup popup open/dismiss, recursive lookup, parent-scroll child dismissal,
-  duplicate state, redirect history, audio/autoplay errors, Anki actions,
-  Sasayaki controls, dictionary media images, outside tap dismissal, and
-  absence of invisible touch blockers after dismissal.
-- E-ink selection marks, horizontal and vertical lookup underlines, reduced
-  motion popup scrolling, and slow-device first-visible-content behavior.
-- reader chrome behavior: focus mode, transient system bars, Android Back
-  revealing chrome before closing, bottom progress band, title/back-button
-  settings, compact bottom buttons, and progress indicators hidden from the text
-  area when configured. With whole-book and chapter progress both enabled,
-  verify the top bubble stays on one line and the transient bottom bubble shows
-  two complete lines.
-- statistics reset time at 00:00 and a non-midnight minute boundary, including
-  both sides of the boundary, app restart, a system time-zone change, and the
-  Statistics dashboard using the same adjusted Today date.
-- active statistics tracking while opening and dismissing Appearance, Contents,
-  Statistics, Sasayaki, and fullscreen images. Modal time and character jumps
-  must not be counted; overlapping surfaces and lifecycle stop/start must not
-  resume tracking until every visible surface is closed.
-- current-book cover publishing when enabled: opening two different books
-  updates only the lock-screen wallpaper in sequence; fixed-file export keeps
-  the same SAF document URI while replacing its PNG contents; missing covers,
-  revoked URI grants, and device wallpaper restrictions leave Reader usable and
-  report a localized failure. On compatible E-ink hardware, select the exported
-  file in the vendor sleep-screen tool and confirm the next suspend rereads it.
-  Also switch books rapidly while a wallpaper update is in flight and verify
-  the newest cover wins. With portrait, landscape, very wide, and very tall
-  covers, verify Fit shows the full cover with white padding, Fill preserves
-  proportions while center-cropping, and Stretch fills the screen without
-  preserving proportions; repeat in portrait, landscape, and split-screen. On
-  compatible iReader firmware, first open any book in iReader’s built-in
-  reader, then select the system Book Cover screen saver and tap Apply. Enable
-  Hoshi’s iReader integration and open two books. Confirm
-  `/data/zhangyue/logo/book` contains one newly named `.png` after each open and
-  that the visible sleep screen changes without reapplying it in system
-  settings. Repeat once with SELinux enforcing when the firmware supports it;
-  vendor directory permissions or policy denial must leave Reader usable and
-  report a localized failure.
-
-For reader pagination bugs, inspect WebView metrics such as `scrollTop`,
-`scrollHeight`, and `clientHeight`. If a page can still scroll but native
-navigation changes chapter, compare native gesture boundaries with JS boundary
-checks. For blank trailing pages, check small fractional overflow from images,
-spacers, column gap, or CSS sizing.
-
-For performance investigation workflow, see `docs/PERFORMANCE.md`.
-
-## Bookshelf, Import, And Backup
-
-Validate relevant bookshelf/import changes with:
-
-- top-level Books, Dictionary, and Settings tab switching, confirming Navigation3
-  back-stack behavior and selected tab state remain stable.
-- Settings detail open/return behavior, confirming returning from a detail route
-  lands back on Settings without changing top-level tab state.
-- multi-EPUB DocumentsUI import and recursive EPUB folder import.
-- folder import of EPUBs stored beside same-named `.srt` and audiobook files,
-  confirming each book opens with its subtitle match and audio attached, with
-  Copy to Private Storage both on and off, and that importing the same folder
-  again leaves existing matches, audio, and playback positions unchanged.
-- external EPUB open/import requests, confirming the request is consumed once
-  and routes to Reader after import succeeds.
-- shelf-name entry, including user shelves named Reading alongside the virtual
-  Reading Shelf.
-- E-ink multi-select markers, confirming unselected books show empty circles and
-  selected books show check marks.
-- dark and E-ink editable text fields, confirming visible cursors and horizontal
-  scrolling for long values.
-- Android-created `Books` and `Dictionaries` `.hoshi` archives restored by iOS
-  when backup compatibility changes.
-- Android-created profile-aware `Dictionaries` `.hoshi` archives restored by
-  iOS/older Android as the default Japanese single-profile dictionary config,
-  and restored by current Android with all profile-scoped dictionary
-  config/settings intact.
-- Books context-menu EPUB export and Android-created TTU bookdata backup import
-  by iOS/ッツ where possible.
-- iOS/ッツ TTU bookdata backups imported into Android, confirming reader open,
-  cover, progress, and statistics.
-- bookshelf-to-reader open latency and loading frames when reader route or EPUB
-  parsing behavior changes.
-- Reader open/close behavior from bookshelf, confirming close returns to the
-  previous bookshelf state and Android Back exits through the same close path as
-  the Reader chrome back action.
-- bookmark restoration and bookshelf progress refresh after returning from
-  Reader.
-
-## Dictionary, Audio, And Anki
-
-Validate relevant dictionary/audio changes with:
-
-- recommended dictionary downloads for JMdict, JMnedict, Jiten, and Jitendex.
-- manual multi-dictionary import with one invalid archive, confirming later
-  archives still import and failures are reported.
-- Low Memory Usage Mode with a large Yomitan archive.
-- dictionary row long-press deletion, keeping the left reorder handle dedicated
-  to dragging.
-- local audio database source ordering and per-source enable controls with
-  imported MP3 and Opus `android.db` files. Disable the highest-priority source
-  and confirm lookup playback and Anki audio export use the next enabled source;
-  disable every source and confirm both return no local audio; then re-enable
-  and reorder sources and confirm the preserved priority takes effect.
-- Sasayaki MP3, M4B, and Opus imports from local or seekable SAF sources before pressing Play: confirm the total
-  duration is already visible; M4B/Opus title, artist, cover, and chapters load
-  together without a delayed artist row; playback preparation may subsequently
-  correct the displayed duration without resetting the current position.
-- deinflection explanations for conjugated lookups such as `食べた`.
-- popup theme contrast for deinflection explanations and JMdict forms tables.
-- Dictionary tab and Process Text iframe popup cold paths after reader popup
-  changes.
-- Android AnkiConnect and AnkiDroid flows when Anki behavior changes, including
-  duplicate checks, media references, add-note, and sync behavior.
-- Reader, Dictionary tab, and Process Text popups with one, two, and three Anki
-  formats. Confirm button order and icon size, independent duplicate state,
-  disabled formats whose first model field is unmapped, and safe failure after
-  deleting a format or disconnecting AnkiConnect.
-- Anki format add/edit/duplicate/delete behavior across app restart and profile
-  switches: a duplicate receives a new stable ID and automatic name while
-  copying the source icon, deck, model, mappings, and tags, then returns to the
-  format list; all values persist, a fourth format cannot be added or duplicated,
-  and the last format cannot be deleted. Confirming a deck/model fetch resets
-  every format mapping while retaining IDs, names, icons, and tags.
-- Duplicate-note search through AnkiConnect `guiBrowse` and the AnkiDroid card
-  browser deep link for collection, deck, and deck-root scopes, including the
-  all-models option and the global hide-search-button setting. Confirm the
-  search button is absent when duplicate checking reports no matching note.
-- Exact cloze output for repeated matches, incorrect stored offsets, and
-  supplementary-plane characters; selected-glossary fallback `None` and
-  `{glossary-first}`; numeric pitch graph single/multiple/deduplicated output
-  and `{pitch-accent-graphs-first}`.
-- Cross-format audio, Sasayaki audio, cover, and dictionary-media mining through
-  both backends. Recheck after restart and profile switching without clearing
-  app data.
-
-When adb text input for Japanese is unreliable, inspect input methods before
-assuming Japanese cannot be entered:
+Example using the generated Reader viewport fixture. Choose the serial with
+`adb devices -l`.
 
 ```bash
-$ANDROID_HOME/platform-tools/adb -s emulator-5554 shell ime list -s
-$ANDROID_HOME/platform-tools/adb -s emulator-5554 shell dumpsys input_method | rg -n "mCurrentSubtype|Subtype|RotationList" -C 2
+./gradlew assembleDebug assembleDebugAndroidTest
+hoshi_serial='REPLACE_WITH_DEVICE_SERIAL'
+adb -s "$hoshi_serial" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$hoshi_serial" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$hoshi_serial" shell am instrument -w -r \
+  -e class moe.antimony.hoshi.features.reader.ReaderViewportWebViewTest \
+  moe.antimony.hoshi.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-With Japanese Gboard QWERTY, romaji input can test `食べる` / `たべる`:
+Read the instrumentation output through the final `OK (N tests)` or failure
+summary. The shell status can be zero on assertion failure. For opt-in tests,
+confirm the requested test actually ran. Report the device/API and WebView
+versions, results, artifacts and checks left unrun in the current task.
+
+## WebView and UI automation pitfalls
+
+- `uiautomator dump` can leave stale XML after a null root. Use a fresh destination
+  and verify the dump output, then check a current screenshot or Compose state.
+- Use measured `readerViewportCssLayout(...).cssVariables()` in standalone Reader
+  fixtures and wait for `HoshiReaderRestore`. Keep WebView creation, use and
+  destruction on Main, including after repository I/O. Detach before destroying.
+- A visual-state callback means the DOM is ready to draw. Check the expected
+  chapter or image in a bounded screenshot loop to confirm compositor paint.
+- Use one input stream per gesture. End CDP touch injection with `touchEnd` or
+  `touchCancel` before disconnecting or using native input. An active injection
+  can suppress native input, and Touch Events can stay in the parent document
+  when a second pointer starts in an iframe. Use native events for native claims.
+- Selection handles need real touchscreen long presses and drags with
+  `SOURCE_TOUCHSCREEN` and `TOOL_TYPE_FINGER`. Allow tap and long-press timeouts
+  plus a release margin. Collect endpoints after the gesture to avoid layout reads
+  or method tracing masking the failure.
+- Check short and shrinking E-ink sheets. An outer Material 3 `ModalBottomSheet`
+  border can paint at the unshifted height on the scrim.
+- Give the debug caller window focus for browser OAuth tests. Keep the
+  external-process browser fixture framework-only and use isolated tokens.
+
+### Narration highlight glyph integrity
+
+Pause on the same TTS/Sasayaki sentence and compare highlighted and plain
+screenshots after paint. Match font, size, direction and position, then restore
+the original highlight. Inspect whole glyphs and ruby, including strokes outside
+nominal character boxes. CSS Custom Highlights clipped vertical glyphs with
+unchanged DOM and Range geometry, so text and color assertions alone miss this
+regression. Follow the [renderer restrictions](ARCHITECTURE.md#prohibited-narration-highlighting-changes).
+
+## Performance baseline and diagnosis
+
+Capture a baseline before editing. Repeat the same fixture and device conditions,
+including thermal state, build type, cache warmth, book position, viewport, font,
+layout and playback state. Save raw samples with build SHA, WebView version and
+start/end markers. Keep traces and recordings outside Git. Collect comparison
+timings without intrusive tracing and use separate traces for attribution.
+
+For Reader opening, time tap → WebView target → restore → visible paint separately.
+Inspect source frame timestamps for variable-frame-rate recordings, since fixed-rate
+resampling can miss the first painted frame. A device recording measures software
+frames. A physical E-ink refresh requires separate evidence.
+
+For CDP, use debug or enable **Diagnostics → WebView debugging** in release before
+reproducing. Use the intended package and PID.
 
 ```bash
-$ANDROID_HOME/platform-tools/adb -s emulator-5554 shell input tap <search_x> <search_y>
-$ANDROID_HOME/platform-tools/adb -s emulator-5554 shell input text taberu
-$ANDROID_HOME/platform-tools/adb -s emulator-5554 shell input keyevent 66
+hoshi_serial='REPLACE_WITH_DEVICE_SERIAL'
+hoshi_package=moe.antimony.hoshi.debug
+hoshi_pid="$(adb -s "$hoshi_serial" shell pidof "$hoshi_package" | tr -d '\r')"
+adb -s "$hoshi_serial" forward tcp:9222 "localabstract:webview_devtools_remote_$hoshi_pid"
+curl --fail http://127.0.0.1:9222/json
 ```
 
-If automation is blocked, allow manual input and continue from the current
-emulator state without clearing data or reimporting.
+Confirm the target through `location.href` or `document.baseURI`. A Dictionary
+iframe host can appear as `about:blank` in discovery. Wait for restore before
+checking progress. Remove the task's forward with
+`adb -s "$hoshi_serial" forward --remove tcp:9222` and restore task-owned settings.
 
-## Settings, Themes, And Localization
+| Signal | Evidence to collect |
+| --- | --- |
+| Slow native start or jank | Stage markers and repeatable `dumpsys gfxinfo` samples. Use Perfetto or Simpleperf separately to locate waits or CPU work. |
+| WebView slows after repeated entry | Count live DevTools targets and inspect retained callbacks and heap. |
+| Reader layout or cue jank | Separate geometry, cue updates and paint. Include first-use cues, since Blink can retain paint boxes after highlighting. Check exact offsets and geometry before timing layout changes. |
+| Slow Bookshelf | Time shelf chrome → books → covers on the same signed build. `am start -W` measures Activity display. Separate `HoshiCoverPipeline: source_decode` from warm thumbnail hits. |
+| Slow transcription | Measure the same compressed input and resume point. Decode, inference and saving can overlap, so time the whole pipeline as well as individual stages. Check token/timestamp parity, memory and read-ahead. |
+| TTS continuity | Check ordered units and player events with `TtsQueuePlaybackDeviceTest`. Compare live provider throughput separately. PCM duration and player callbacks alone cannot establish acoustic gaps. |
 
-Validate relevant settings/theme changes with:
+### Reader pagination comparisons
 
-- Compose scrolling surfaces across Bookshelf, Contents, Statistics, Settings,
-  and modal sheets do not stretch or glow past either edge; normal scrolling,
-  flinging, pull-to-refresh, and sheet dragging remain available.
-- settings controls update immediately and route changes avoid fade transitions
-  on E-ink displays.
-- dark-theme cold start does not show a light `No Books` frame before bookshelf
-  loads.
-- build variant labels keep release as `Hoshi Reader` and debug as
-  `Hoshi Debug` on English and Simplified Chinese devices.
-- reader/dictionary theme combinations in Light, Sepia Light, Dark, Sepia Dark,
-  Custom, System, and E-ink modes, including status/navigation icon contrast,
-  lookup taps, popup display, reader color updates without unnecessary WebView
-  reload, and cursor visibility.
-- App Language on Android 13+: the Advanced settings Language card appears,
-  Follow system clears the app locale, and Android 12 or lower follows the
-  system language without showing the card.
-- `docs/TRANSLATING.md` remains aligned with supported locale resource
-  directories.
+Use `git show` and `adb shell run-as` to stage the baseline revision's
+`reader-paginated.js` in the debug app's cache. `ReaderPagePerformanceTest` uses
+`cache/reader-page-performance-baseline/reader-paginated.js` with
+`-e pagePerformance true`. `ReaderPageThroughputTest` uses
+`cache/reader-page-throughput/baseline.js` with `-e pageThroughput true`.
+Read fixture options in each test. Use isolated book and font copies when
+reproducing a reported layout.
 
-## Sync, Updates, And Sasayaki
+Measure foreground response during active measurement separately from idle
+whole-book throughput. Compare exact per-spine page starts. For native scheduler
+or resource changes, capture references on the old APK and compare on the new
+one with identical layout inputs. A JS swap in one APK isolates the web runtime.
+Check per-code-point geometry when changing text splitting and run those scans
+separately from timing.
 
-Validate relevant sync/update/Sasayaki changes with:
+## Specialized fixture setup
 
-- Google Drive Device Code connect/sign-out, clear cached Drive folders/covers,
-  remote-only bookshelf list, pull-to-refresh, import, long-press delete,
-  transient network behavior, manual import/export result dialogs,
-  reader-open import-only behavior, auto-export timing, close/background flush,
-  statistics merge/replace, and Sasayaki last-position sync.
-- GitHub update prompts, skip-version, manual checks, completed-download
-  prompts, user-triggered install, same-version APK cleanup, and split APK
-  updates on arm64-v8a and armeabi-v7a targets.
-- Sasayaki defaults, reader toggle visibility, auto-scroll, auto-pause on
-  lookup, subtitle cue matching, lookup taps on active cue text in normal and
-  E-ink VN rendering, skip controls across reader/sheet/system media controls,
-  volume-key seek, safe-area playback controls, and e-ink cue/lookup overlays
-  when those areas change.
-- Audiobook mode with a matched audiobook: the spoken line is highlighted and
-  centred above the transport bar with the other lines greyed out, line changes
-  scroll smoothly, a manual scroll is not pulled back while the finger is down
-  or for a moment after, a transport button re-centres at once,
-  previous/next/replay/play-pause work while playing and while paused,
-  a word tap opens lookup and pauses audio, and an automatic line change does
-  not close an open lookup. Check light, dark, and E-ink themes, and that the
-  saved writing direction and view mode are unchanged after leaving.
-- Audiobooks tab: only books with Sasayaki audio are listed, search finds a
-  chapter by ID number with and without leading zeros, by title text, and by
-  spoken text, a chapter result opens at that chapter and starts playing its
-  first line, the book play button resumes the saved audio position, and Back
-  returns to the tab with the query intact.
-- Audiobooks tab Today section: with no study list link it shows the setup
-  note; after saving a link it lists the chapters for that day's IDs in study
-  order, names IDs that have no chapter, refreshes when the tab is reopened,
-  and keeps the last list when the server cannot be reached.
-- Grammar tab: the setup form saves a link, the page loads without its site
-  rail and keeps its own account, theme, and quiz state across app restarts,
-  example audio plays, links to other pages of the server open outside the
-  app, Back steps through opened grammar points, Play dialogue appears only on
-  points with an audiobook chapter and opens it in Audiobook mode, the school
-  icon on a Today row opens that point, and the page returns to the same point
-  after switching tabs. With the server unreachable, the error state offers
-  Try again and Change link.
-- Audiobooks tab library download: with a library link the tab shows the count
-  of new books, Download imports each with subtitle match and audio attached
-  and playable offline, a second check reports nothing new, and a book deleted
-  from Books is offered again.
-- Sasayaki linked and copied Ogg Opus playback with `testdata/opus_test.opus`.
-  Confirm its title and artist metadata, all 22 `CHAPTERnnn` chapter entries,
-  current-chapter centering without first flashing the default list position
-  when the chapter tab opens, chapter seeking, and EPUB-cover fallback because
-  this sample has no embedded cover. Validate embedded Opus cover display with
-  a separate OpusTags
-  `METADATA_BLOCK_PICTURE` fixture when cover parsing changes. Scroll away and
-  let playback cross a chapter boundary without allowing selection updates to
-  reposition the list; switching away from Chapters and back must center the
-  new current chapter. If no chapter is current when Chapters opens, later
-  playback updates must not trigger an automatic scroll.
-- Sasayaki media-session notification return behavior, confirming it restores
-  the existing app task instead of creating a duplicate task.
-- Sasayaki paused task-removal behavior, confirming that pausing playback and
-  then removing the app from recent tasks clears the Sasayaki notification and
-  leaves no active media session or foreground service.
-- Sasayaki long-running background playback on a physical device. Check the
-  package app-op before triage. The normal path should use Media3's
-  MediaSession APIs and Android's `mediaPlayback` foreground-service type.
-  Sasayaki may customize notification rendering only through Media3's
-  `MediaNotification.Provider`; Media3 must own foreground-service start/stop
-  for the same MediaSession-backed notification id while audio is playing or
-  buffering. Paused task-removal cleanup should clear the service player before
-  calling Media3's `pauseAllPlayersAndStopSelf()`. Do not add a second fallback
-  notification path, private notification action receiver, or direct
-  NotificationManager cancellation path around Media3. A detached transport
-  notification without a foreground service can leave the process in
-  cached/background-restricted state and make playback stop while the
-  notification remains visible:
+Use the [data-preserving procedure](#device-execution-without-data-loss) for these
+device fixtures. Read the owning tests for method names, arguments and assertions.
 
-  ```bash
-  adb shell appops get <package-name> | rg 'RUN_ANY_IN_BACKGROUND|START_FOREGROUND|WAKE_LOCK'
-  adb shell dumpsys activity services <package-name> | rg 'SasayakiPlaybackService|foreground|startRequested|allowStartForeground'
-  adb shell dumpsys notification --noredact | rg 'hoshi_sasayaki_playback|android.mediaSession|NotificationRecord'
-  ```
+### Local word-audio SQLite
 
-  `RUN_ANY_IN_BACKGROUND: ignore` or `deny`, or
-  `ActivityManager.isBackgroundRestricted() == true`, means the device or user
-  is intentionally restricting background execution. Android's documented
-  behavior for that state is aggressive background restriction; at minimum,
-  foreground services cannot be started unless an app activity is in the
-  foreground. Do not classify background playback failure in that state as a
-  Media3 lifecycle regression until the same flow is reproduced with the app
-  allowed to run in the background. Record both restriction states in manual QA
-  notes.
+```bash
+cmake -S tools/tests/local_audio_native -B /tmp/hoshi-local-audio-host -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/hoshi-local-audio-host -j 4
+ctest --test-dir /tmp/hoshi-local-audio-host --output-on-failure
+```
+
+Host timings describe the native backend. For real SAF checks, select a uniquely
+named copy of a Japanese audio database through the debug-only
+`LocalAudioValidationActivity`. Stop the process after selection to discard
+temporary grants. Run `LocalAudioSafDeviceTest` methods individually in prepare,
+reopen/release, then revoked-access order, stopping the process between phases.
+Release only the grant recorded by the fixture. Run `LocalAudioPerformanceDeviceTest`
+before grant revocation if needed, with space for a temporary database copy.
+Keep the sample and binding separate from the installed source.
+
+### Google Drive
+
+Copy [secrets.properties.example](../secrets.properties.example) to ignored
+`secrets.properties` for debug and release client IDs. Environment values take
+precedence. Verify BuildConfig and merged redirects for auth changes, including
+empty environment values. Use Android client registrations matching package and
+signature, with Custom URI scheme enabled. Release CI requires a release client ID.
+
+Run the relevant loopback server and map its port with
+`adb -s "$hoshi_serial" reverse tcp:PORT tcp:PORT`. Both servers use generated data.
+
+- [Drive transfer fixture](../tools/drive-transfer-fixture.py) uses port 18765.
+  Pass `-e driveFixtureUrl http://127.0.0.1:18765` to `DriveTransferDeviceTest`.
+  Run `prepareInterruptedUpload`, POST to `/allow-resume`, then run
+  `resumeAfterProcessRestartAndDownload` in a separate invocation. Check
+  `/stats` for a query of the existing session followed by a resumed byte range.
+- [Drive metadata fixture](../tools/drive-metadata-isolation-fixture.py) uses port
+  18766. Pass `-e driveIsolationUrl http://127.0.0.1:18766` to
+  `DriveMetadataIsolationDeviceTest`. Restart the server for each run and allow
+  time for the real 60-second read timeout and retries.
+
+Stop the server and remove only its reverse mapping after testing.
+
+### Transcription components
+
+After decoder or CMake changes, build supported ABIs with CI's pinned NDK/CMake
+and update `app/src/main/assets/transcription-audio-runtime.json` with the source
+change. Use [build-transcription-audio.py](../tools/build-transcription-audio.py)
+for build options and
+[publish-transcription-components.py](../tools/publish-transcription-components.py)
+for publication. Publish the binaries, license and generated source archive in
+an immutable component prerelease before shipping its catalog. Verify deployed
+hashes with `--remote-check`. Nakuru device tests require verified resources
+installed in advance.
+
+### External services
+
+Use explicit test endpoints and credentials for live TTS. VITS fixtures require
+`Content-Type: application/json` without a charset. Use mocks for repeatable
+protocol failures. `AnkiKuma3SmokeTest` requires an initialized kuma3 installation
+and database permission. It creates a tagged note in the installed collection,
+so use a test collection.

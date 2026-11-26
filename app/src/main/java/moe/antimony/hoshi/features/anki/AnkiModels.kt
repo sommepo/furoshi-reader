@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import moe.antimony.hoshi.dictionary.DictionaryCategory
 
 @Serializable
 data class AnkiDeck(
@@ -94,6 +95,8 @@ data class AnkiSettings(
     val schemaVersion: Int = AnkiSettingsSchemaVersion,
     val cardFormats: List<AnkiCardFormat> = emptyList(),
     val backendKind: AnkiBackendKind = AnkiBackendKind.AnkiDroid,
+    val ankiDroidClient: AnkiDroidClient = AnkiDroidClient.AnkiDroid,
+    val ankiDroidClientRevision: Long = 0,
     val selectedDeckId: Long? = null,
     val selectedDeckName: String? = null,
     val selectedNoteTypeId: Long? = null,
@@ -103,10 +106,10 @@ data class AnkiSettings(
     val fieldMappings: Map<String, String> = emptyMap(),
     val tags: String = "",
     val allowDupes: Boolean = false,
+    val preventAccidentalDuplicates: Boolean = false,
     val checkDuplicatesAcrossAllModels: Boolean = false,
     val duplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Collection,
     val compactGlossaries: Boolean = false,
-    val embedMedia: Boolean = true,
     val disableShowNotes: Boolean = false,
     val selectedGlossaryFallback: String = "",
     val showAllHandlebars: Boolean = false,
@@ -117,6 +120,7 @@ data class AnkiSettings(
 )
 
 const val MaxAnkiCardFormats = 3
+internal const val DefaultAnkiTag = "hoshi"
 
 internal fun AnkiSettings.addCardFormat(format: AnkiCardFormat): AnkiSettings =
     if (cardFormats.size >= MaxAnkiCardFormats || cardFormats.any { it.id == format.id }) {
@@ -206,6 +210,7 @@ internal fun defaultAnkiCardFormat(id: String): AnkiCardFormat =
     AnkiCardFormat(
         id = id,
         name = "Default",
+        tags = DefaultAnkiTag,
     )
 
 private val ankiSettingsJson = Json {
@@ -226,10 +231,12 @@ data class AnkiPopupSettings(
     val useAnkiConnect: Boolean = false,
     val needsAudio: Boolean = false,
     val needsSasayakiAudio: Boolean = false,
+    val needsSentenceAudio: Boolean = false,
     val allowDupes: Boolean = false,
+    val preventAccidentalDuplicates: Boolean = false,
     val compactGlossaries: Boolean = false,
     val disableShowNotes: Boolean = false,
-    val embedMedia: Boolean = false,
+    val excludedDictionaries: List<String> = emptyList(),
 )
 
 internal fun Map<String, String>.referencesAnkiHandlebar(handlebar: String): Boolean =
@@ -311,11 +318,19 @@ data class AnkiMiningContext(
     val documentTitle: String? = null,
     val coverPath: String? = null,
     val sasayakiAudioPath: String? = null,
+    val sentenceAudioPath: String? = null,
+    val sentenceAudioSuppressed: Boolean = false,
     val sentenceOffset: Int? = null,
 )
 
-object AnkiHandlebarRenderer {
+internal data class AnkiTermDictionary(
+    val name: String,
+    val category: DictionaryCategory,
+)
+
+internal object AnkiHandlebarRenderer {
     private val handlebarRegex = Regex("\\{[^}]*\\}")
+    private val tagValueWhitespaceRegex = Regex("[\\p{Z}\\u0009-\\u000D\\u0085]+")
     private val glossaryHeaderRegex = Regex("""(<li data-dictionary="[^"]*">)<i>[^<]*</i> """)
     private val dictionaryLabelRegex = Regex("""<li data-dictionary="([^"]+)"><i>([^<]*)</i> """)
     private const val SingleGlossaryPrefix = "{single-glossary-"
@@ -327,8 +342,22 @@ object AnkiHandlebarRenderer {
         payload: AnkiMiningPayload,
         context: AnkiMiningContext,
         selectedGlossaryFallback: String = "",
+        termDictionaries: List<AnkiTermDictionary> = emptyList(),
     ): String = handlebarRegex.replace(template) { match ->
-        handlebarToValue(match.value, payload, context, selectedGlossaryFallback)
+        handlebarToValue(match.value, payload, context, selectedGlossaryFallback, termDictionaries)
+    }
+
+    fun renderTags(
+        template: String,
+        payload: AnkiMiningPayload,
+        context: AnkiMiningContext,
+        selectedGlossaryFallback: String = "",
+        termDictionaries: List<AnkiTermDictionary> = emptyList(),
+    ): String = handlebarRegex.replace(template) { match ->
+        handlebarToValue(match.value, payload, context, selectedGlossaryFallback, termDictionaries)
+            .split(tagValueWhitespaceRegex)
+            .filter { it.isNotEmpty() }
+            .joinToString("_")
     }
 
     private fun handlebarToValue(
@@ -336,6 +365,7 @@ object AnkiHandlebarRenderer {
         payload: AnkiMiningPayload,
         context: AnkiMiningContext,
         selectedGlossaryFallback: String,
+        termDictionaries: List<AnkiTermDictionary>,
     ): String {
         if (handlebar.startsWith(SingleGlossaryPrefix)) {
             return payload.singleGlossaryHandlebarValue(handlebar)
@@ -348,20 +378,87 @@ object AnkiHandlebarRenderer {
             "{glossary}" -> payload.glossary
             "{glossary-brief}" -> stripGlossaryHeaders(payload.glossary)
             "{glossary-no-dictionary}" -> stripDictionaryName(payload.glossary)
-            "{glossary-first}" -> payload.glossaryFirst
-            "{glossary-first-brief}" -> stripGlossaryHeaders(payload.glossaryFirst)
-            "{glossary-first-no-dictionary}" -> stripDictionaryName(payload.glossaryFirst)
+            "{glossary-first}" -> payload.firstGlossary(termDictionaries)
+            "{glossary-first-brief}" -> stripGlossaryHeaders(payload.firstGlossary(termDictionaries))
+            "{glossary-first-no-dictionary}" -> stripDictionaryName(payload.firstGlossary(termDictionaries))
+            "{monolingual-definition}" -> payload.firstGlossary(
+                termDictionaries,
+                DictionaryCategory.Monolingual,
+            )
+            "{monolingual-definition-brief}" -> stripGlossaryHeaders(
+                payload.firstGlossary(termDictionaries, DictionaryCategory.Monolingual),
+            )
+            "{monolingual-definition-no-dictionary}" -> stripDictionaryName(
+                payload.firstGlossary(termDictionaries, DictionaryCategory.Monolingual),
+            )
+            "{bilingual-definition}" -> payload.firstGlossary(
+                termDictionaries,
+                DictionaryCategory.Bilingual,
+            )
+            "{bilingual-definition-brief}" -> stripGlossaryHeaders(
+                payload.firstGlossary(termDictionaries, DictionaryCategory.Bilingual),
+            )
+            "{bilingual-definition-no-dictionary}" -> stripDictionaryName(
+                payload.firstGlossary(termDictionaries, DictionaryCategory.Bilingual),
+            )
+            "{monolingual-definition-fallback}" -> payload.firstGlossaryWithFallback(
+                termDictionaries,
+                DictionaryCategory.Monolingual,
+                DictionaryCategory.Bilingual,
+            )
+            "{monolingual-definition-fallback-brief}" -> stripGlossaryHeaders(
+                payload.firstGlossaryWithFallback(
+                    termDictionaries,
+                    DictionaryCategory.Monolingual,
+                    DictionaryCategory.Bilingual,
+                ),
+            )
+            "{monolingual-definition-fallback-no-dictionary}" -> stripDictionaryName(
+                payload.firstGlossaryWithFallback(
+                    termDictionaries,
+                    DictionaryCategory.Monolingual,
+                    DictionaryCategory.Bilingual,
+                ),
+            )
+            "{bilingual-definition-fallback}" -> payload.firstGlossaryWithFallback(
+                termDictionaries,
+                DictionaryCategory.Bilingual,
+                DictionaryCategory.Monolingual,
+            )
+            "{bilingual-definition-fallback-brief}" -> stripGlossaryHeaders(
+                payload.firstGlossaryWithFallback(
+                    termDictionaries,
+                    DictionaryCategory.Bilingual,
+                    DictionaryCategory.Monolingual,
+                ),
+            )
+            "{bilingual-definition-fallback-no-dictionary}" -> stripDictionaryName(
+                payload.firstGlossaryWithFallback(
+                    termDictionaries,
+                    DictionaryCategory.Bilingual,
+                    DictionaryCategory.Monolingual,
+                ),
+            )
             "{selected-glossary}" -> payload.selectedGlossaryOrConfiguredFallback(
                 context,
                 selectedGlossaryFallback,
+                termDictionaries,
             )
             "{selected-glossary-fallback}" -> payload.selectedGlossaryOrFallback()
             "{selected-glossary-brief}" -> stripGlossaryHeaders(
-                payload.selectedGlossaryOrConfiguredFallback(context, selectedGlossaryFallback),
+                payload.selectedGlossaryOrConfiguredFallback(
+                    context,
+                    selectedGlossaryFallback,
+                    termDictionaries,
+                ),
             )
             "{selected-glossary-brief-fallback}" -> stripGlossaryHeaders(payload.selectedGlossaryOrFallback())
             "{selected-glossary-no-dictionary}" -> stripDictionaryName(
-                payload.selectedGlossaryOrConfiguredFallback(context, selectedGlossaryFallback),
+                payload.selectedGlossaryOrConfiguredFallback(
+                    context,
+                    selectedGlossaryFallback,
+                    termDictionaries,
+                ),
             )
             "{selected-glossary-no-dictionary-fallback}" -> stripDictionaryName(payload.selectedGlossaryOrFallback())
             "{popup-selection-text}" -> payload.popupSelectionText
@@ -379,6 +476,7 @@ object AnkiHandlebarRenderer {
             "{document-title}" -> context.documentTitle.orEmpty()
             "{book-cover}" -> context.coverPath.orEmpty()
             "{sasayaki-audio}" -> context.sasayakiAudioPath.orEmpty()
+            "{sentence-audio}" -> context.sentenceAudioPath.orEmpty()
             else -> ""
         }
     }
@@ -404,25 +502,57 @@ object AnkiHandlebarRenderer {
     private fun AnkiMiningPayload.selectedGlossaryOrConfiguredFallback(
         context: AnkiMiningContext,
         selectedGlossaryFallback: String,
+        termDictionaries: List<AnkiTermDictionary>,
     ): String {
-        val selected = singleGlossaryForDictionary(selectedDictionary)
-        if (selected.isNotBlank()) return selected
+        singleGlossaryForDictionaryOrNull(selectedDictionary)?.let { return it }
         if (selectedGlossaryFallback in SelectedGlossaryHandlebars) return ""
         return handlebarToValue(
             handlebar = selectedGlossaryFallback,
             payload = this,
             context = context,
             selectedGlossaryFallback = "",
+            termDictionaries = termDictionaries,
         )
     }
 
+    private fun AnkiMiningPayload.firstGlossary(
+        termDictionaries: List<AnkiTermDictionary>,
+        category: DictionaryCategory? = null,
+    ): String {
+        if (termDictionaries.isEmpty()) {
+            return if (category == null) glossaryFirst else ""
+        }
+        return termDictionaries.firstNotNullOfOrNull { dictionary ->
+            if (
+                dictionary.category == DictionaryCategory.Exclude ||
+                category != null && dictionary.category != category
+            ) {
+                null
+            } else {
+                singleGlossaryForDictionaryOrNull(dictionary.name)
+            }
+        }.orEmpty()
+    }
+
+    private fun AnkiMiningPayload.firstGlossaryWithFallback(
+        termDictionaries: List<AnkiTermDictionary>,
+        preferredCategory: DictionaryCategory,
+        fallbackCategory: DictionaryCategory,
+    ): String = firstGlossary(termDictionaries, preferredCategory).ifEmpty {
+        firstGlossary(termDictionaries, fallbackCategory)
+    }
+
     private fun AnkiMiningPayload.singleGlossaryForDictionary(dictionary: String): String {
-        if (dictionary.isBlank()) return ""
+        return singleGlossaryForDictionaryOrNull(dictionary).orEmpty()
+    }
+
+    private fun AnkiMiningPayload.singleGlossaryForDictionaryOrNull(dictionary: String): String? {
+        if (dictionary.isBlank()) return null
         singleGlossaries[dictionary]?.let { return it }
         val normalizedDictionary = dictionary.normalizedDictionaryName()
         return singleGlossaries.entries.firstOrNull { (name, _) ->
             name.normalizedDictionaryName() == normalizedDictionary
-        }?.value.orEmpty()
+        }?.value
     }
 
     private fun stripGlossaryHeaders(html: String): String =

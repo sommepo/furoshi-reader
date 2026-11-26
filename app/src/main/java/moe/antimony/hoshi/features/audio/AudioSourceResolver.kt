@@ -9,11 +9,18 @@ data class LocalAudioEntry(
     val expression: String,
     val reading: String?,
     val file: String,
+    val display: String = "",
+)
+
+data class LocalAudioCandidate(
+    val name: String,
+    val url: String,
 )
 
 data class LocalAudioFile(
     val source: String,
     val file: String,
+    val generation: String? = null,
 )
 
 object AudioSourceResolver {
@@ -25,44 +32,101 @@ object AudioSourceResolver {
 
 object LocalAudioResolver {
     private val supportedAudioExtensions = setOf("mp3", "opus", "ogg")
+    private val sourceDisplayNames = mapOf(
+        "nhk16" to "NHK16 %s",
+        "daijisen" to "Daijisen %s",
+        "shinmeikai8" to "SMK8 %s",
+        "jpod" to "JPod101",
+        "jpod_alternate" to "JPod101 Alt",
+        "taas" to "TAAS",
+        "ozk5" to "OZK5 %s",
+        "forvo" to "Forvo (%s)",
+        "forvo_ext" to "Forvo Ext",
+        "forvo_ext2" to "Forvo Ext2",
+    )
 
     fun resolve(
         term: String,
         reading: String,
         rows: List<LocalAudioEntry>,
-        sourceOrder: List<String> = LocalAudioSourceOrder.defaultOrder(rows.map { it.source }),
+        sourceOrder: List<String> = emptyList(),
         disabledSources: Set<String> = emptySet(),
-    ): LocalAudioEntry? {
-        val normalizedReading = katakanaToHiragana(reading)
-        val sourceRank = sourceOrder.withIndex().associate { it.value to it.index }
+        sourcesWithoutReadings: Set<String> = emptySet(),
+    ): LocalAudioEntry? = rankedEntries(term, reading, rows, sourceOrder, disabledSources, sourcesWithoutReadings)
+        .firstOrNull()?.entry
+
+    fun resolveCandidates(
+        term: String,
+        reading: String,
+        rows: List<LocalAudioEntry>,
+        sourceOrder: List<String> = emptyList(),
+        disabledSources: Set<String> = emptySet(),
+        generation: String? = null,
+        sourcesWithoutReadings: Set<String> = emptySet(),
+    ): List<LocalAudioCandidate> =
+        rankedEntries(term, reading, rows, sourceOrder, disabledSources, sourcesWithoutReadings)
+            .map { (entry, match) ->
+                LocalAudioCandidate(
+                    name = entry.candidateName(match),
+                    url = audioUrl(entry.source, entry.file, generation),
+                )
+            }
+            .distinctBy(LocalAudioCandidate::url)
+
+    private enum class Match { Exact, Reading, Expression }
+
+    private data class MatchedEntry(val entry: LocalAudioEntry, val match: Match)
+
+    private fun rankedEntries(
+        term: String,
+        reading: String,
+        rows: List<LocalAudioEntry>,
+        sourceOrder: List<String>,
+        disabledSources: Set<String>,
+        sourcesWithoutReadings: Set<String>,
+    ): List<MatchedEntry> {
+        val targetReading = katakanaToHiragana(reading).takeUnless(String::isBlank)
+        val unlistedSources = rows.map { it.source }.toSet() - sourceOrder.toSet()
+        val rankedSources = sourceOrder + LocalAudioSourceOrder.defaultOrder(unlistedSources)
+        val sourceRank = rankedSources.withIndex().associate { it.value to it.index }
         return rows
             .asSequence()
             .filterNot { it.source in disabledSources }
-            .filter { it.expression == term || (!it.reading.isNullOrBlank() && it.reading == normalizedReading) }
             .filter { isSupportedAudioFile(it.file) }
+            .mapNotNull { entry ->
+                val expressionMatches = entry.expression == term
+                val readingMatches = targetReading != null && entry.reading == targetReading
+                val match = when {
+                    expressionMatches && (targetReading == null || readingMatches ||
+                        (entry.reading == null && entry.source in sourcesWithoutReadings)) -> Match.Exact
+                    readingMatches -> Match.Reading
+                    expressionMatches -> Match.Expression
+                    else -> return@mapNotNull null
+                }
+                MatchedEntry(entry, match)
+            }
             .sortedWith(
-                compareBy<LocalAudioEntry> {
-                    it.localAudioMatchRank(term, normalizedReading)
-                }.thenBy {
-                    sourceRank[it.source] ?: Int.MAX_VALUE
-                }.thenBy {
-                    it.source
-                },
+                compareBy<MatchedEntry> { it.match }
+                    .thenBy { sourceRank[it.entry.source] ?: Int.MAX_VALUE }
+                    .thenBy { it.entry.reading.orEmpty() },
             )
-            .firstOrNull()
+            .toList()
     }
 
-    fun audioUrl(source: String, file: String): String =
-        "$LOCAL_AUDIO_SCHEME://${source.urlEncode()}/${file.urlEncode()}"
+    fun audioUrl(source: String, file: String, generation: String? = null): String =
+        "$LOCAL_AUDIO_SCHEME://${source.urlEncode()}/${file.urlEncode()}" +
+            (generation?.let { "?generation=${it.urlEncode()}" } ?: "")
 
     fun parseAudioUrl(url: String): LocalAudioFile? {
         if (!url.startsWith("$LOCAL_AUDIO_SCHEME://")) return null
-        val tail = url.removePrefix("$LOCAL_AUDIO_SCHEME://")
+        val tail = url.removePrefix("$LOCAL_AUDIO_SCHEME://").substringBefore('?')
         val slash = tail.indexOf('/')
         if (slash <= 0 || slash == tail.lastIndex) return null
         return LocalAudioFile(
             source = tail.substring(0, slash).urlDecode(),
             file = tail.substring(slash + 1).urlDecode(),
+            generation = url.substringAfter('?', "").split('&')
+                .firstOrNull { it.startsWith("generation=") }?.substringAfter('=')?.urlDecode(),
         )
     }
 
@@ -79,15 +143,19 @@ object LocalAudioResolver {
             else -> "application/octet-stream"
         }
 
-    private fun LocalAudioEntry.localAudioMatchRank(term: String, normalizedReading: String): Int {
-        val readingMatches = normalizedReading.isNotBlank() && reading == normalizedReading
-        val expressionMatches = expression == term
-        return when {
-            expressionMatches && (reading == null || readingMatches) -> 0
-            readingMatches -> 1
-            expressionMatches -> 2
-            else -> 3
+    private fun LocalAudioEntry.candidateName(match: Match): String {
+        val template = sourceDisplayNames[source]
+        val sourceName = when {
+            template == null -> source
+            "%s" in template -> template.replace("%s", display)
+            else -> template
         }
+        val matchDescription = when (match) {
+            Match.Exact -> ""
+            Match.Reading -> " ($expression)"
+            Match.Expression -> reading?.let { " ($it)" }.orEmpty()
+        }
+        return sourceName.trim() + matchDescription
     }
 
     fun katakanaToHiragana(text: String): String {

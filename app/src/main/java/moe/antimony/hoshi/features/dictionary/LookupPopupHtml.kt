@@ -1,7 +1,9 @@
 package moe.antimony.hoshi.features.dictionary
 
 import android.content.Context
+import moe.antimony.hoshi.webview.SelectionLanguageAssets
 import de.manhhao.hoshi.LookupResult
+import de.manhhao.hoshi.KanjiResult
 import de.manhhao.hoshi.TraceCandidate
 import de.manhhao.hoshi.TraceSource
 import kotlinx.serialization.json.JsonObject
@@ -20,9 +22,8 @@ import java.util.Locale
 internal data class LookupPopupAssets(
     val popupJs: String,
     val popupCss: String,
-    val languageJapaneseJs: String = "",
-    val selectionJapaneseJs: String = "",
-    val selectionEnglishJs: String = "",
+    val popupThemeCss: String = "",
+    val languageAssets: SelectionLanguageAssets = SelectionLanguageAssets { "" },
     val selectionJs: String = "",
     val readerPopupHostJs: String = "",
     val popupGesturesJs: String = "",
@@ -39,9 +40,8 @@ internal data class LookupPopupAssets(
         private fun read(context: Context): LookupPopupAssets = LookupPopupAssets(
             popupJs = context.readAsset("hoshi-web/popup/popup.js"),
             popupCss = context.readAsset("hoshi-web/popup/popup.css"),
-            languageJapaneseJs = context.readAsset("hoshi-web/shared/language-ja.js"),
-            selectionJapaneseJs = context.readAsset("hoshi-web/shared/selection-ja.js"),
-            selectionEnglishJs = context.readAsset("hoshi-web/shared/selection-en.js"),
+            popupThemeCss = context.readAsset("hoshi-web/popup/popup-theme.css"),
+            languageAssets = SelectionLanguageAssets.load(context),
             selectionJs = context.readAsset("hoshi-web/shared/selection.js"),
             readerPopupHostJs = context.readAsset("hoshi-web/popup/reader-popup-host.js"),
             popupGesturesJs = context.readAsset("hoshi-web/popup/popup-gestures.js"),
@@ -55,14 +55,17 @@ internal data class LookupPopupAssets(
 
     fun selectionSupportJs(contentLanguageProfile: ContentLanguageProfile): String =
         when (contentLanguageProfile.dictionaryLanguageId) {
-            ContentLanguageProfile.EnglishLanguageId -> "$languageJapaneseJs\n$selectionEnglishJs"
-            else -> "$languageJapaneseJs\n$selectionJapaneseJs"
+            ContentLanguageProfile.EnglishLanguageId -> "${languageAssets.languageJapaneseJs}\n${languageAssets.selectionEnglishJs}"
+            ContentLanguageProfile.ChineseLanguageId -> "${languageAssets.languageJapaneseJs}\n${languageAssets.languageCjkJs}\n${languageAssets.selectionChineseJs}"
+            ContentLanguageProfile.KoreanLanguageId -> "${languageAssets.languageJapaneseJs}\n${languageAssets.languageCjkJs}\n${languageAssets.selectionKoreanJs}"
+            else -> "${languageAssets.languageJapaneseJs}\n${languageAssets.selectionJapaneseJs}"
         }
 }
 
 internal object LookupPopupHtml {
     fun renderIframeDocument(
         assets: LookupPopupAssets? = null,
+        assetVersion: Int = 0,
         dictionaryStyles: Map<String, String> = emptyMap(),
         settings: DictionarySettings = DictionarySettings(),
         swipeToDismiss: Boolean = false,
@@ -73,6 +76,8 @@ internal object LookupPopupHtml {
         darkMode: Boolean = false,
         eInkMode: Boolean = false,
         audioSettings: AudioSettings = AudioSettings(),
+        noAudioFoundText: String = "No audio found",
+        audioLoadingText: String = "Loading...",
         ankiSettings: AnkiPopupSettings = AnkiPopupSettings(),
         fontFaceCss: String = "",
         popupScale: Double = 1.0,
@@ -96,7 +101,8 @@ internal object LookupPopupHtml {
         """.trimIndent()
         val customCss = customCssStyle(normalizedSettings.customCSS)
         val fontPrewarmScript = """<script>${popupFontPrewarmScript()}</script>"""
-        val eInkCss = if (eInkMode) """<style>$eInkPopupCss</style>""" else ""
+        val themeCss = assets?.let { """<style>${it.popupThemeCss}</style>""" }
+            ?: """<link rel="stylesheet" href="$PopupAssetBaseUrl/popup-theme.css">"""
         val selectionSupportJs = assets
             ?.selectionSupportJs(contentLanguageProfile)
             ?.takeIf(String::isNotBlank)
@@ -127,13 +133,13 @@ internal object LookupPopupHtml {
             <!DOCTYPE html>
             <html lang="${contentLanguageProfile.htmlLang}" data-hoshi-color-scheme="$colorScheme" data-hoshi-eink-mode="$eInkMode">
             <head>
+                <meta name="hoshi-popup-asset-version" content="$assetVersion">
                 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
                 $popupCss
-                <style>$androidColorSchemeCss</style>
+                $themeCss
                 $popupTypographyCss
                 $customCss
                 $fontPrewarmScript
-                $eInkCss
                 <style>
                     html,
                     body {
@@ -145,10 +151,12 @@ internal object LookupPopupHtml {
                         var nextMessageId = 1;
                         var pendingMessages = {};
                         function postMessage(name, body, id) {
+                            var popupId = window.popupId;
+                            if (!popupId) return;
                             try {
                                 window.parent.postMessage({
                                     source: 'hoshi-popup-iframe',
-                                    popupId: window.popupId || null,
+                                    popupId: popupId,
                                     name: name,
                                     id: id || null,
                                     body: body === undefined ? null : body
@@ -160,6 +168,7 @@ internal object LookupPopupHtml {
                         return {
                             postMessage: postMessage,
                             requestMessage: function(name, body) {
+                                if (!window.popupId) return Promise.resolve(null);
                                 return new Promise(function(resolve) {
                                     var id = String(nextMessageId++);
                                     pendingMessages[id] = resolve;
@@ -171,6 +180,11 @@ internal object LookupPopupHtml {
                                 if (!resolve) return;
                                 delete pendingMessages[id];
                                 resolve(result);
+                            },
+                            cancelPendingRequests: function() {
+                                var resolvers = Object.values(pendingMessages);
+                                pendingMessages = {};
+                                resolvers.forEach(resolve => resolve(null));
                             }
                         };
                     })();
@@ -181,14 +195,16 @@ internal object LookupPopupHtml {
                             tapOutside: { postMessage: function() { window.HoshiAndroidPopup.postMessage('tapOutside'); } },
                             swipeDismiss: { postMessage: function() { window.HoshiAndroidPopup.postMessage('swipeDismiss'); } },
                             playWordAudio: { postMessage: function(content) { window.HoshiAndroidPopup.postMessage('playWordAudio', content); } },
-                            shellReady: { postMessage: function() { window.HoshiAndroidPopup.postMessage('shellReady'); } },
                             contentReady: { postMessage: function() { window.HoshiAndroidPopup.postMessage('contentReady'); } },
                             popupScrolled: { postMessage: function() { window.HoshiAndroidPopup.postMessage('popupScrolled'); } },
                             mineEntry: { postMessage: function(content) { return window.HoshiAndroidPopup.requestMessage('mineEntry', content); } },
                             duplicateCheck: { postMessage: function(values) { return window.HoshiAndroidPopup.requestMessage('duplicateCheck', values); } },
                             showNotes: { postMessage: function(content) { return window.HoshiAndroidPopup.requestMessage('showNotes', content); } },
                             getEntry: { postMessage: function(index) { return window.HoshiAndroidPopup.requestMessage('getEntry', index); } },
-                            lookupRedirect: { postMessage: function(query) { return window.HoshiAndroidPopup.requestMessage('lookupRedirect', query); } }
+                            lookupRedirect: { postMessage: function(query) { return window.HoshiAndroidPopup.requestMessage('lookupRedirect', query); } },
+                            sourceHistoryRestored: { postMessage: function(offset) { window.HoshiAndroidPopup.postMessage('sourceHistoryRestored', { sentenceOffset: offset }); } },
+                            kanjiRedirect: { postMessage: function(kanji) { return window.HoshiAndroidPopup.requestMessage('kanjiRedirect', kanji); } },
+                            kanjiRedirectCommitted: { postMessage: function() { window.HoshiAndroidPopup.postMessage('kanjiRedirectCommitted'); } }
                         }
                     };
                     window.scanNonJapaneseText = ${normalizedSettings.scanNonJapaneseText};
@@ -202,6 +218,8 @@ internal object LookupPopupHtml {
                     window.deduplicatePitchAccents = ${normalizedSettings.deduplicatePitchAccents};
                     window.compactPitchAccents = ${normalizedSettings.compactPitchAccents};
                     window.audioSources = ${audioSourcesJson(audioSettings)};
+                    window.noAudioFoundText = ${JsonPrimitive(noAudioFoundText)};
+                    window.audioLoadingText = ${JsonPrimitive(audioLoadingText)};
                     window.audioRequestEndpoint = "https://appassets.androidplatform.net/audio";
                     window.dictionaryMediaRequestEndpoint = "https://appassets.androidplatform.net/image";
                     window.disablePopupImageViewportMaxHeight = true;
@@ -209,9 +227,10 @@ internal object LookupPopupHtml {
                     window.audioPlaybackMode = "${audioSettings.playbackMode.rawValue}";
                     window.needsAudio = ${ankiSettings.needsAudio};
                     window.allowDupes = ${ankiSettings.allowDupes};
+                    window.preventAccidentalDuplicates = ${ankiSettings.preventAccidentalDuplicates};
                     window.useAnkiConnect = ${ankiSettings.useAnkiConnect};
-                    window.embedMedia = ${ankiSettings.embedMedia};
                     window.compactGlossariesAnki = ${ankiSettings.compactGlossaries};
+                    window.excludedDictionaries = ${dictionaryNamesJson(ankiSettings.excludedDictionaries.toSet())};
                     window.ankiFormats = ${ankiFormatsJson(ankiSettings)};
                     window.ankiBackendAvailable = ${ankiSettings.isBackendAvailable};
                     window.disableShowNotes = ${ankiSettings.disableShowNotes};
@@ -226,7 +245,8 @@ internal object LookupPopupHtml {
                     window.popupId = null;
                     window.hoshiPostPopupScrollState = function() {
                         var scrollRoot = document.scrollingElement || document.documentElement || document.body;
-                        var scrollTop = scrollRoot ? (scrollRoot.scrollTop || window.scrollY || 0) : 0;
+                        var scrollTop = window.hoshiPopupGeometry?.scrollTop()
+                            ?? (scrollRoot ? (scrollRoot.scrollTop || window.scrollY || 0) : 0);
                         window.HoshiAndroidPopup.postMessage('scrollState', {
                             atTop: scrollTop <= 1,
                             scrollTop: scrollTop
@@ -243,6 +263,7 @@ internal object LookupPopupHtml {
             </head>
             <body>
                 $popupGesturesJs
+                <div id="search-text" hidden style="--hoshi-search-text-size: ${normalizedSettings.searchTextSize}px;"></div>
                 <div id="entries-container"></div>
                 <div class="overlay">
                     <div class="overlay-close" onclick="closeOverlay()">×</div>
@@ -264,12 +285,13 @@ internal object LookupPopupHtml {
                             }
                             return !!container.querySelector('.entry .glossary-content');
                         }
+                        function stopObservingContentReady() {
+                            observer?.disconnect();
+                            observer = null;
+                        }
                         window.hoshiPopupObserveContentReady = function() {
                             posted = false;
-                            if (observer) {
-                                observer.disconnect();
-                                observer = null;
-                            }
+                            stopObservingContentReady();
                             if (hasRenderableContent()) {
                                 postReady();
                                 return;
@@ -277,8 +299,7 @@ internal object LookupPopupHtml {
                             observer = new MutationObserver(function() {
                                 if (hasRenderableContent()) {
                                     postReady();
-                                    observer.disconnect();
-                                    observer = null;
+                                    stopObservingContentReady();
                                 }
                             });
                             observer.observe(container, { childList: true, subtree: true });
@@ -287,10 +308,16 @@ internal object LookupPopupHtml {
                             }
                         };
                         window.addEventListener('message', function(event) {
-                            if (event.origin !== 'https://appassets.androidplatform.net') return;
+                            if (event.origin !== 'https://appassets.androidplatform.net' || event.source !== window.parent) return;
                             var message = event.data || {};
+                            if (message.type === 'setPopupTheme') {
+                                window.setHoshiPopupTheme(message);
+                                return;
+                            }
                             if (message.type === 'reply') {
-                                window.HoshiAndroidPopup.resolveMessage(message.id, message.body);
+                                if (window.popupId && message.popupId === window.popupId) {
+                                    window.HoshiAndroidPopup.resolveMessage(message.id, message.body);
+                                }
                                 return;
                             }
                             if (message.type === 'highlightSelection') {
@@ -301,12 +328,19 @@ internal object LookupPopupHtml {
                                 window.hoshiSelection?.clearSelection();
                                 return;
                             }
+                            if (message.type === 'popupRevealed') {
+                                if (message.popupId === window.popupId) {
+                                    window.hoshiPopupRevealed?.();
+                                }
+                                return;
+                            }
                             if (message.type === 'resetPopup') {
                                 window.popupId = null;
+                                stopObservingContentReady();
+                                window.HoshiAndroidPopup.cancelPendingRequests();
                                 closeOverlay();
                                 window.hoshiSelection?.clearSelection();
                                 window.resetPopupResults?.();
-                                requestAnimationFrame(window.hoshiPostPopupScrollState);
                                 return;
                             }
                             if (message.type === 'renderPopup') {
@@ -322,11 +356,11 @@ internal object LookupPopupHtml {
                                     }
                                 }
                                 if (window.replacePopupResults) {
-                                    window.replacePopupResults(window.entryCount, initialEntries);
+                                    window.replacePopupResults(window.entryCount, initialEntries, message.sourceText, message.sourceSentenceOffset, true);
                                 } else {
                                     window.lookupEntries = initialEntries;
                                     window.hoshiPopupObserveContentReady?.();
-                                    window.renderPopup();
+                                    window.renderPopup(true);
                                 }
                                 requestAnimationFrame(window.hoshiPostPopupScrollState);
                                 return;
@@ -337,10 +371,12 @@ internal object LookupPopupHtml {
                             }
                             if (message.type === 'navigateForward') {
                                 window.navigateForward?.();
+                                return;
+                            }
+                            if (message.type === 'navigateTerm') {
+                                window.navigatePopupTerm?.(message.direction);
                             }
                         });
-                        webkit.messageHandlers.shellReady.postMessage(null);
-                        requestAnimationFrame(window.hoshiPostPopupScrollState);
                     })();
                 </script>
             </body>
@@ -349,6 +385,25 @@ internal object LookupPopupHtml {
     }
 
     internal fun entryJsonString(result: LookupResult): String = result.toEntryJson().toString()
+
+    internal fun kanjiJsonString(result: KanjiResult): String =
+        buildJsonObject {
+            put("character", result.character)
+            putJsonArray("entries") {
+                result.entries.forEach { entry ->
+                    add(
+                        buildJsonObject {
+                            put("dictName", entry.dictName)
+                            put("onyomi", entry.onyomi)
+                            put("kunyomi", entry.kunyomi)
+                            putJsonArray("meanings") {
+                                entry.definitions.forEach { add(JsonPrimitive(it)) }
+                            }
+                        },
+                    )
+                }
+            }
+        }.toString()
 
     private fun dictionaryStylesJson(styles: Map<String, String>): JsonObject =
         buildJsonObject {
@@ -367,7 +422,19 @@ internal object LookupPopupHtml {
             settings.audioSources
                 .filter { it.isEnabled }
                 .forEach { source ->
-                    add(JsonPrimitive(if (source == AudioSettings.LocalAudioSource) AudioSettings.InternalLocalAudioUrl else source.url))
+                    add(
+                        buildJsonObject {
+                            put("name", source.name)
+                            put(
+                                "url",
+                                if (source == AudioSettings.LocalAudioSource) {
+                                    AudioSettings.InternalLocalAudioUrl
+                                } else {
+                                    source.url
+                                },
+                            )
+                        },
+                    )
                 }
         }.toString()
 
@@ -471,8 +538,26 @@ internal object LookupPopupHtml {
                 add(
                     buildJsonObject {
                         put("dictionary", pitch.dictName)
-                        putJsonArray("pitchPositions") {
-                            pitch.pitchPositions.distinct().forEach { add(JsonPrimitive(it)) }
+                        putJsonArray("pitches") {
+                            pitch.pitches
+                                .distinctBy { accent -> accent.pattern.takeIf(String::isNotBlank) ?: accent.position.toString() }
+                                .forEach { accent ->
+                                    add(
+                                        buildJsonObject {
+                                            if (accent.pattern.isNotBlank()) {
+                                                put("position", accent.pattern)
+                                            } else {
+                                                put("position", accent.position)
+                                            }
+                                            putJsonArray("nasal") {
+                                                accent.nasal.forEach { add(JsonPrimitive(it)) }
+                                            }
+                                            putJsonArray("devoice") {
+                                                accent.devoice.forEach { add(JsonPrimitive(it)) }
+                                            }
+                                        },
+                                    )
+                                }
                         }
                         putJsonArray("transcriptions") {
                             pitch.transcriptions.distinct().forEach { add(JsonPrimitive(it)) }
@@ -504,184 +589,7 @@ internal object LookupPopupHtml {
             TraceSource.DICTIONARY -> 2
         }
 
-    private const val androidColorSchemeCss = """
-        html[data-hoshi-color-scheme="light"],
-        html[data-hoshi-color-scheme="light"] body {
-            --background-color: #fff;
-            --background-color-light: #fff;
-            --text-color: #000;
-            color-scheme: light;
-            background-color: #fff !important;
-        }
 
-        html[data-hoshi-color-scheme="light"] .overlay {
-            background: #eee;
-            color: #000;
-        }
-
-        html[data-hoshi-color-scheme="dark"],
-        html[data-hoshi-color-scheme="dark"] body {
-            --background-color: #000;
-            --background-color-light: #000;
-            --text-color: #fff;
-            --text-color-light1: #aaaaaa;
-            --text-color-light2: #999999;
-            --text-color-light3: #888888;
-            --text-color-light4: #777777;
-            --background-color-dark1: #333333;
-            color-scheme: dark;
-            background-color: #000 !important;
-        }
-
-        html[data-hoshi-color-scheme="dark"] .overlay {
-            background: #000;
-            color: #fff;
-        }
-
-        html[data-hoshi-color-scheme="dark"] .glossary-group > div[data-dictionary] {
-            color: var(--text-color) !important;
-        }
-    """
-
-    private const val eInkPopupCss = """
-        /*
-         * Adapted from E Ink CSS for Yomitan:
-         * https://github.com/Mansive/yomitan-eink-css
-         */
-        html[data-hoshi-eink-mode="true"],
-        html[data-hoshi-eink-mode="true"] body {
-            --background-color: #fff;
-            --background-color-light: #fff;
-            --text-color: #000;
-            --text-color-light1: #000;
-            --text-color-light2: #000;
-            --text-color-light3: #000;
-            --text-color-light4: #000;
-            --background-color-dark1: #fff;
-            color-scheme: light;
-        }
-
-        html[data-hoshi-eink-mode="true"] *,
-        html[data-hoshi-eink-mode="true"] *::before,
-        html[data-hoshi-eink-mode="true"] *::after {
-            transition: none !important;
-            animation-duration: 0s !important;
-            box-shadow: none !important;
-            text-shadow: none !important;
-        }
-
-        html[data-hoshi-eink-mode="true"] ::highlight(hoshi-selection) {
-            background-color: transparent !important;
-            color: inherit;
-            text-decoration-line: underline;
-            text-decoration-color: #000;
-            text-decoration-thickness: 1.5px;
-            text-underline-offset: 2px;
-        }
-
-        html[data-hoshi-eink-mode="true"] .deinflection-tag,
-        html[data-hoshi-eink-mode="true"] .expr-tag,
-        html[data-hoshi-eink-mode="true"] .glossary-tag,
-        html[data-hoshi-eink-mode="true"] .pitch-dict-label {
-            background-color: #fff !important;
-            color: #000 !important;
-            border: 1px solid #000 !important;
-            border-radius: 0 !important;
-        }
-
-        html[data-hoshi-eink-mode="true"] .frequency-group {
-            background-color: #fff !important;
-            color: #000 !important;
-            border: 1px solid #000 !important;
-            border-radius: 0 !important;
-        }
-
-        html[data-hoshi-eink-mode="true"] .frequency-dict-label {
-            background-color: #fff !important;
-            color: #000 !important;
-            border-right: 1px solid #000 !important;
-        }
-
-        html[data-hoshi-eink-mode="true"] .frequency-values {
-            background-color: #fff !important;
-            color: #000 !important;
-        }
-
-        html[data-hoshi-eink-mode="true"] .button-slot {
-            border-radius: 0 !important;
-            background-color: transparent !important;
-            color: #000 !important;
-            opacity: 1 !important;
-        }
-
-        html[data-hoshi-eink-mode="true"] .button-slot:active {
-            background-color: #fff !important;
-            outline: 1px solid #000 !important;
-            outline-offset: -1px !important;
-        }
-
-        html[data-hoshi-eink-mode="true"] .glossary-group > summary::before {
-            opacity: 1 !important;
-        }
-
-        html[data-hoshi-eink-mode="true"] .dict-label {
-            opacity: 1 !important;
-        }
-
-        html[data-hoshi-eink-mode="true"] .overlay {
-            background: #fff !important;
-            color: #000 !important;
-            border-top: 1px solid #000 !important;
-        }
-
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"],
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] body {
-            --background-color: #000;
-            --background-color-light: #000;
-            --text-color: #fff;
-            --text-color-light1: #fff;
-            --text-color-light2: #fff;
-            --text-color-light3: #fff;
-            --text-color-light4: #fff;
-            --background-color-dark1: #000;
-            color-scheme: dark;
-        }
-
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .deinflection-tag,
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .expr-tag,
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .glossary-tag,
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .pitch-dict-label,
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .frequency-group {
-            background-color: #000 !important;
-            color: #fff !important;
-            border: 1px solid #fff !important;
-        }
-
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] ::highlight(hoshi-selection) {
-            text-decoration-color: #fff;
-        }
-
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .frequency-dict-label {
-            background-color: #000 !important;
-            color: #fff !important;
-            border-right: 1px solid #fff !important;
-        }
-
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .frequency-values,
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .button-slot,
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .overlay {
-            background-color: #000 !important;
-            color: #fff !important;
-        }
-
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .button-slot:active {
-            outline: 1px solid #fff !important;
-        }
-
-        html[data-hoshi-color-scheme="dark"][data-hoshi-eink-mode="true"] .overlay {
-            border-top: 1px solid #fff !important;
-        }
-    """
 
     private const val PopupAssetBaseUrl = "https://appassets.androidplatform.net/popup"
 }
@@ -709,5 +617,7 @@ private val AnkiFormatIcon.popupName: String
 private fun selectionSupportAssetNames(contentLanguageProfile: ContentLanguageProfile): List<String> =
     when (contentLanguageProfile.dictionaryLanguageId) {
         ContentLanguageProfile.EnglishLanguageId -> listOf("language-ja.js", "selection-en.js")
+        ContentLanguageProfile.ChineseLanguageId -> listOf("language-ja.js", "language-cjk.js", "selection-zh.js")
+        ContentLanguageProfile.KoreanLanguageId -> listOf("language-ja.js", "language-cjk.js", "selection-ko.js")
         else -> listOf("language-ja.js", "selection-ja.js")
     }

@@ -3,10 +3,20 @@ package moe.antimony.hoshi.features.dictionary
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import moe.antimony.hoshi.features.settings.SettingsLoadState
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.dictionary.DictionaryIndex
 import moe.antimony.hoshi.dictionary.DictionaryInfo
+import moe.antimony.hoshi.dictionary.DictionaryCategory
 import moe.antimony.hoshi.dictionary.DictionaryRename
 import moe.antimony.hoshi.dictionary.RecommendedDictionary
 import moe.antimony.hoshi.dictionary.DictionaryType
@@ -22,8 +32,186 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 
 class DictionaryViewModelTest {
+    @Test
+    fun cancelledRecommendedImportReleasesProgressWithoutShowingFailure() {
+        val viewModel = DictionaryViewModel(FakeDictionaryRepository(), testScope, Dispatchers.Unconfined)
+
+        viewModel.importRecommendedDictionaries { throw kotlinx.coroutines.CancellationException("cancelled") }
+
+        assertFalse(viewModel.uiState.value.isImporting)
+        assertNull(viewModel.uiState.value.currentImportMessage)
+        assertNull(viewModel.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun cancelledDictionaryUpdateReleasesProgressWithoutShowingFailure() {
+        val viewModel = DictionaryViewModel(FakeDictionaryRepository(), testScope, Dispatchers.Unconfined)
+
+        viewModel.updateDictionaries { throw kotlinx.coroutines.CancellationException("cancelled") }
+
+        assertFalse(viewModel.uiState.value.isUpdating)
+        assertNull(viewModel.uiState.value.currentImportMessage)
+        assertNull(viewModel.uiState.value.errorMessage)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun settingsWaitForTheFirstStoredValueAndKeepFollowingUpdates() = runTest {
+        val firstRead = CompletableDeferred<Unit>()
+        val stored = MutableStateFlow(DictionarySettings(dictionaryTabDefault = true, showExpressionTags = true))
+        val repository = FakeDictionaryRepository(settingsSource = flow {
+            firstRead.await()
+            emitAll(stored)
+        })
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = DictionaryViewModel(repository, backgroundScope, dispatcher)
+
+        viewModel.reload()
+        runCurrent()
+        assertEquals(SettingsLoadState.Loading, viewModel.uiState.value.settingsLoadState)
+        assertEquals(SettingsLoadState.Loading, viewModel.uiState.value.settingsPageState)
+        firstRead.complete(Unit)
+        runCurrent()
+
+        val firstVisible = viewModel.uiState.value.settingsLoadState as SettingsLoadState.Loaded
+        assertTrue((viewModel.uiState.value.settingsPageState as SettingsLoadState.Loaded).value.settings.dictionaryTabDefault)
+        assertTrue(firstVisible.value.dictionaryTabDefault)
+        assertTrue(firstVisible.value.showExpressionTags)
+        stored.value = stored.value.copy(showExpressionTags = false)
+        runCurrent()
+        val updated = viewModel.uiState.value.settingsLoadState as SettingsLoadState.Loaded
+        assertFalse(updated.value.showExpressionTags)
+        assertTrue(updated.value.dictionaryTabDefault)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun failedSettingsReadsExposeRetryAndWaitForTheNewStoredValue() = runTest {
+        var failRead = true
+        val retryRead = CompletableDeferred<Unit>()
+        val repository = FakeDictionaryRepository(settingsSource = flow {
+            if (failRead) throw IOException("unreadable")
+            retryRead.await()
+            emit(DictionarySettings(dictionaryTabDefault = true))
+        })
+        val viewModel = DictionaryViewModel(repository, backgroundScope, StandardTestDispatcher(testScheduler))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.settingsLoadState is SettingsLoadState.Failed)
+        failRead = false
+        viewModel.retrySettings()
+        runCurrent()
+        assertEquals(SettingsLoadState.Loading, viewModel.uiState.value.settingsLoadState)
+        retryRead.complete(Unit)
+        runCurrent()
+        assertTrue((viewModel.uiState.value.settingsLoadState as SettingsLoadState.Loaded).value.dictionaryTabDefault)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun profileChangesWaitForNewSettingsAndIgnorePreviousProfileUpdates() = runTest {
+        val profileIds = MutableStateFlow("first")
+        val first = MutableStateFlow(DictionarySettings(dictionaryTabDefault = true))
+        val secondRead = CompletableDeferred<Unit>()
+        val repository = FakeDictionaryRepository(profileIds = profileIds, settingsSource = flow {
+            if (profileIds.value == "first") emitAll(first) else {
+                secondRead.await()
+                emit(DictionarySettings(showExpressionTags = true))
+            }
+        })
+        val viewModel = DictionaryViewModel(repository, backgroundScope, StandardTestDispatcher(testScheduler))
+        runCurrent()
+        assertTrue((viewModel.uiState.value.settingsLoadState as SettingsLoadState.Loaded).value.dictionaryTabDefault)
+        profileIds.value = "second"
+        runCurrent()
+        assertEquals("second", viewModel.uiState.value.profileId)
+        assertEquals(SettingsLoadState.Loading, viewModel.uiState.value.settingsLoadState)
+        first.value = first.value.copy(dictionaryTabDefault = false)
+        runCurrent()
+        assertEquals(SettingsLoadState.Loading, viewModel.uiState.value.settingsLoadState)
+        secondRead.complete(Unit)
+        runCurrent()
+        assertTrue((viewModel.uiState.value.settingsLoadState as SettingsLoadState.Loaded).value.showExpressionTags)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun reopeningSettingsWaitsForItsReadAndDoesNotReusePreviousValues() = runTest {
+        val firstRepository = FakeDictionaryRepository(settings = DictionarySettings(dictionaryTabDefault = true))
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val first = DictionaryViewModel(firstRepository, backgroundScope, dispatcher)
+        runCurrent()
+        assertTrue((first.uiState.value.settingsLoadState as SettingsLoadState.Loaded).value.dictionaryTabDefault)
+        val nextRead = CompletableDeferred<Unit>()
+        val nextRepository = FakeDictionaryRepository(settingsSource = flow {
+            nextRead.await()
+            emit(DictionarySettings(showExpressionTags = true))
+        })
+        val next = DictionaryViewModel(nextRepository, backgroundScope, dispatcher)
+        runCurrent()
+        assertEquals(SettingsLoadState.Loading, next.uiState.value.settingsLoadState)
+        nextRead.complete(Unit)
+        runCurrent()
+        assertTrue((next.uiState.value.settingsLoadState as SettingsLoadState.Loaded).value.showExpressionTags)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun dictionaryDependentControlsWaitForTheInitialListAndRemainVisibleDuringRefresh() = runTest {
+        val read = CompletableDeferred<Unit>()
+        val repository = FakeDictionaryRepository(settings = DictionarySettings(dictionaryTabDefault = true))
+        repository.onLoadDictionaries = { read.await() }
+        val viewModel = DictionaryViewModel(repository, backgroundScope, StandardTestDispatcher(testScheduler))
+        viewModel.reload()
+        runCurrent()
+        assertTrue(viewModel.uiState.value.settingsLoadState is SettingsLoadState.Loaded)
+        assertEquals(SettingsLoadState.Loading, viewModel.uiState.value.settingsPageState)
+        read.complete(Unit)
+        runCurrent()
+        assertTrue((viewModel.uiState.value.settingsPageState as SettingsLoadState.Loaded).value.settings.dictionaryTabDefault)
+
+        val refresh = CompletableDeferred<Unit>()
+        repository.onLoadDictionaries = { refresh.await() }
+        viewModel.reload()
+        runCurrent()
+        assertTrue((viewModel.uiState.value.settingsPageState as SettingsLoadState.Loaded).value.settings.dictionaryTabDefault)
+        refresh.complete(Unit)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.settingsPageState is SettingsLoadState.Loaded)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aFailedInitialDictionaryListCanBeRetried() = runTest {
+        val repository = FakeDictionaryRepository()
+        repository.onLoadDictionaries = { throw IOException("unreadable") }
+        val viewModel = DictionaryViewModel(repository, backgroundScope, StandardTestDispatcher(testScheduler))
+        viewModel.reload()
+        runCurrent()
+        assertTrue(viewModel.uiState.value.settingsPageState is SettingsLoadState.Failed)
+        val retryRead = CompletableDeferred<Unit>()
+        repository.onLoadDictionaries = { retryRead.await() }
+        viewModel.retrySettings()
+        runCurrent()
+        assertEquals(SettingsLoadState.Loading, viewModel.uiState.value.settingsPageState)
+        retryRead.complete(Unit)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.settingsPageState is SettingsLoadState.Loaded)
+    }
+
+    @Test
+    fun cancelledImportClearsLoadingWithoutShowingAnError() {
+        val viewModel = DictionaryViewModel(repository = FakeDictionaryRepository(), coroutineScope = testScope, ioDispatcher = Dispatchers.Unconfined)
+        viewModel.importDictionaries(listOf(DictionaryImportItem("cancel.zip"))) {
+            throw kotlinx.coroutines.CancellationException("cancel")
+        }
+        assertFalse(viewModel.uiState.value.isImporting)
+        assertNull(viewModel.uiState.value.currentImportMessage)
+        assertNull(viewModel.uiState.value.errorMessage)
+    }
+
     @Test
     fun reloadPublishesDictionariesSettingsAndRebuildsLookupQuery() {
         val term = dictionary("term", "JMdict")
@@ -64,6 +252,144 @@ class DictionaryViewModelTest {
 
         assertEquals(DictionaryType.Frequency, viewModel.uiState.value.selectedType)
         assertEquals(listOf(frequency), viewModel.uiState.value.currentDictionaries)
+    }
+
+    @Test
+    fun strokeOrderFontActionAppearsForKanjiDictionariesAndDisablesWhenInstalled() {
+        val kanji = dictionary("kanjidic", "KANJIDIC")
+        val repository = FakeDictionaryRepository(
+            dictionaries = mapOf(DictionaryType.Kanji to listOf(kanji)),
+            strokeOrderFontInstalled = false,
+        )
+        val viewModel = DictionaryViewModel(repository, testScope, Dispatchers.Unconfined)
+
+        viewModel.reload()
+
+        assertTrue(viewModel.uiState.value.showStrokeOrderFontDownload)
+        assertTrue(viewModel.uiState.value.canDownloadStrokeOrderFont)
+
+        repository.strokeOrderFontInstalled = true
+        viewModel.reload()
+
+        assertTrue(viewModel.uiState.value.showStrokeOrderFontDownload)
+        assertFalse(viewModel.uiState.value.canDownloadStrokeOrderFont)
+    }
+
+    @Test
+    fun strokeOrderFontActionStaysHiddenWithoutKanjiDictionaries() {
+        val repository = FakeDictionaryRepository(
+            dictionaries = mapOf(DictionaryType.Term to listOf(dictionary("term", "JMdict"))),
+        )
+        val viewModel = DictionaryViewModel(repository, testScope, Dispatchers.Unconfined)
+
+        viewModel.reload()
+
+        assertFalse(viewModel.uiState.value.showStrokeOrderFontDownload)
+        assertFalse(viewModel.uiState.value.canDownloadStrokeOrderFont)
+    }
+
+    @Test
+    fun strokeOrderFontInstallPublishesBusyStateAndDisablesTheActionAfterSuccess() {
+        val repository = FakeDictionaryRepository(
+            dictionaries = mapOf(DictionaryType.Kanji to listOf(dictionary("kanjidic", "KANJIDIC"))),
+        )
+        val viewModel = DictionaryViewModel(repository, testScope, Dispatchers.Unconfined)
+        viewModel.reload()
+        var busyStateObserved = false
+        repository.onInstallStrokeOrderFont = {
+            busyStateObserved = viewModel.uiState.value.isInstallingStrokeOrderFont &&
+                !viewModel.uiState.value.canDownloadStrokeOrderFont
+            repository.strokeOrderFontInstalled = true
+        }
+
+        viewModel.installStrokeOrderFont()
+
+        assertTrue(busyStateObserved)
+        assertTrue(repository.strokeOrderFontInstalled)
+        assertTrue(viewModel.uiState.value.strokeOrderFontInstalled)
+        assertFalse(viewModel.uiState.value.isInstallingStrokeOrderFont)
+        assertFalse(viewModel.uiState.value.canDownloadStrokeOrderFont)
+        assertNull(viewModel.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun strokeOrderFontInstallFailureRestoresEnabledActionAndShowsLocalizedError() {
+        val repository = FakeDictionaryRepository(
+            dictionaries = mapOf(DictionaryType.Kanji to listOf(dictionary("kanjidic", "KANJIDIC"))),
+        )
+        val viewModel = DictionaryViewModel(repository, testScope, Dispatchers.Unconfined)
+        viewModel.reload()
+        repository.onInstallStrokeOrderFont = { error("network failure") }
+
+        viewModel.installStrokeOrderFont()
+
+        assertFalse(viewModel.uiState.value.isInstallingStrokeOrderFont)
+        assertFalse(viewModel.uiState.value.strokeOrderFontInstalled)
+        assertTrue(viewModel.uiState.value.canDownloadStrokeOrderFont)
+        assertEquals(
+            "resource:${R.string.dictionary_stroke_order_font_download_failed}:\nnetwork failure",
+            viewModel.uiState.value.errorMessage.testString(),
+        )
+    }
+
+    @Test
+    fun setDictionaryCategoryPersistsTermCategoryAndRefreshesState() {
+        val term = dictionary("term", "JMdict")
+        val repository = FakeDictionaryRepository(
+            dictionaries = mapOf(DictionaryType.Term to listOf(term)),
+        )
+        val viewModel = DictionaryViewModel(repository, testScope, Dispatchers.Unconfined)
+        viewModel.reload()
+
+        repository.onCategory = { category ->
+            repository.dictionaries = mapOf(
+                DictionaryType.Term to listOf(term.copy(category = category)),
+            )
+            true
+        }
+        viewModel.setDictionaryCategory(term, DictionaryCategory.Exclude)
+
+        assertEquals(listOf("term:Exclude"), repository.categoryCalls)
+        assertEquals(DictionaryCategory.Exclude, viewModel.uiState.value.currentDictionaries.single().category)
+    }
+
+    @Test
+    fun rapidDictionaryCategoryChangesPersistTheLatestIntent() {
+        val term = dictionary("term", "JMdict")
+        val repository = FakeDictionaryRepository(
+            dictionaries = mapOf(DictionaryType.Term to listOf(term)),
+        )
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        var mutationActive = false
+        var persistedCategory = DictionaryCategory.None
+        repository.onCategory = { category ->
+            if (mutationActive) {
+                false
+            } else {
+                mutationActive = true
+                if (category == DictionaryCategory.Monolingual) {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                }
+                persistedCategory = category
+                repository.dictionaries = mapOf(
+                    DictionaryType.Term to listOf(term.copy(category = category)),
+                )
+                mutationActive = false
+                true
+            }
+        }
+        val viewModel = DictionaryViewModel(repository, testScope, Dispatchers.Unconfined)
+        viewModel.reload()
+
+        viewModel.setDictionaryCategory(term, DictionaryCategory.Monolingual)
+        assertTrue(firstEntered.isCompleted)
+        viewModel.setDictionaryCategory(term, DictionaryCategory.Exclude)
+        releaseFirst.complete(Unit)
+
+        assertEquals(DictionaryCategory.Exclude, persistedCategory)
+        assertEquals(DictionaryCategory.Exclude, viewModel.uiState.value.currentDictionaries.single().category)
     }
 
     @Test
@@ -171,7 +497,7 @@ class DictionaryViewModelTest {
             listOf("Importing Bad.zip", "Importing Good.zip"),
             repository.progressMessages,
         )
-        assertEquals("Failed to import:\nBad.zip", viewModel.uiState.value.errorMessage.testString())
+        assertEquals("Failed to import:\nBad.zip: Import failed", viewModel.uiState.value.errorMessage.testString())
         assertEquals(listOf(imported), viewModel.uiState.value.currentDictionaries)
         assertFalse(viewModel.uiState.value.isImporting)
         assertNull(viewModel.uiState.value.currentImportMessage.testString())
@@ -193,7 +519,7 @@ class DictionaryViewModelTest {
         viewModel.importDictionaries(listOf(first, second))
 
         assertEquals(listOf(first, second), repository.importedItems)
-        assertEquals("Failed to import:\nBad.zip\nWorse.zip", viewModel.uiState.value.errorMessage.testString())
+        assertEquals("Failed to import:\nBad.zip: Import failed\nWorse.zip: Import failed", viewModel.uiState.value.errorMessage.testString())
         assertFalse(viewModel.uiState.value.isImporting)
         assertNull(viewModel.uiState.value.currentImportMessage.testString())
     }
@@ -301,7 +627,7 @@ class DictionaryViewModelTest {
 
         assertEquals(listOf(updated), viewModel.uiState.value.currentDictionaries)
         assertEquals(emptyList<DictionaryUpdateCandidate>(), viewModel.uiState.value.updatableDictionaries)
-        assertEquals("bad archive", viewModel.uiState.value.errorMessage.testString())
+        assertEquals("Import failed\nbad archive", viewModel.uiState.value.errorMessage.testString())
     }
 
     @Test
@@ -468,7 +794,7 @@ class DictionaryViewModelTest {
 
         assertFalse(viewModel.uiState.value.isImporting)
         assertNull(viewModel.uiState.value.currentImportMessage.testString())
-        assertEquals("bad archive", viewModel.uiState.value.errorMessage.testString())
+        assertEquals("Import failed\nbad archive", viewModel.uiState.value.errorMessage.testString())
         assertEquals(listOf(existing), viewModel.uiState.value.currentDictionaries)
 
         viewModel.importDictionaries(
@@ -503,7 +829,7 @@ class DictionaryViewModelTest {
             },
         )
 
-        assertEquals("bad archive", viewModel.uiState.value.errorMessage.testString())
+        assertEquals("Import failed\nbad archive", viewModel.uiState.value.errorMessage.testString())
 
         viewModel.consumeErrorMessage()
 
@@ -607,13 +933,16 @@ class DictionaryViewModelTest {
 private fun UiText?.testString(): String? =
     when (this) {
         null -> null
+        is UiText.Joined -> parts.joinToString(separator) { it.testString().orEmpty() }
         is UiText.Literal -> value
         is UiText.Resource -> when (id) {
             R.string.dictionary_fetching_named_format -> "Fetching ${args[0]}"
             R.string.dictionary_checking_named_format -> "Checking ${args[0]}"
             R.string.dictionary_importing_named_format -> "Importing ${args[0]}"
             R.string.dictionary_downloading_named_format -> "Downloading ${args[0]}"
-            R.string.dictionary_import_failed_list_format -> "Failed to import:\n${args[0]}"
+            R.string.dictionary_import_failed_list_format -> "Failed to import:\n${(args[0] as UiText).testString()}"
+            R.string.dictionary_import_file_error_format -> "${args[0]}: ${(args[1] as UiText).testString()}"
+            R.string.dictionary_import_failed -> "Import failed"
             R.string.dictionary_update_failed_list_format -> "Failed to update:\n${args[0]}"
             else -> "resource:$id:${args.joinToString()}"
         }
@@ -625,19 +954,26 @@ private class FakeDictionaryRepository(
     settings: DictionarySettings = DictionarySettings(),
     var updatableDictionaries: List<DictionaryUpdateCandidate> = emptyList(),
     private val failedImportItems: Set<DictionaryImportItem> = emptySet(),
+    var strokeOrderFontInstalled: Boolean = false,
+    settingsSource: Flow<DictionarySettings>? = null,
+    override val profileIds: Flow<String> = flowOf("default"),
 ) : DictionaryViewModelRepository {
     private val settingsFlow = MutableStateFlow(settings)
-    override val settings: StateFlow<DictionarySettings> = settingsFlow
+    override val settings: Flow<DictionarySettings> = settingsSource ?: settingsFlow
     private val mutationStateFlow = MutableStateFlow(DictionaryMutationState())
     override val mutationState: StateFlow<DictionaryMutationState> = mutationStateFlow
     var rebuildCount = 0
     var loadDictionariesCount = 0
+    var onLoadDictionaries: (suspend () -> Unit)? = null
     var onImport: (() -> Unit)? = null
     var onMove: (suspend () -> Unit)? = null
+    var onCategory: (suspend (DictionaryCategory) -> Boolean)? = null
     var onUpdate: (suspend ((DictionaryUpdateProgress) -> Unit) -> DictionaryUpdateSummary)? = null
+    var onInstallStrokeOrderFont: (suspend () -> Unit)? = null
     val enabledCalls = mutableListOf<String>()
     val deleteCalls = mutableListOf<String>()
     val moveCalls = mutableListOf<Pair<DictionaryType, Pair<Int, Int>>>()
+    val categoryCalls = mutableListOf<String>()
     val importedItems = mutableListOf<DictionaryImportItem>()
     val progressMessages = mutableListOf<String?>()
     val importedRecommendedDictionaries = mutableListOf<RecommendedDictionary>()
@@ -646,6 +982,7 @@ private class FakeDictionaryRepository(
 
     override suspend fun loadDictionaries(): Map<DictionaryType, List<DictionaryInfo>> {
         loadDictionariesCount += 1
+        onLoadDictionaries?.invoke()
         return dictionaries
     }
 
@@ -654,13 +991,13 @@ private class FakeDictionaryRepository(
         onProgress: (DictionaryImportItem) -> Unit,
     ): DictionaryImportBatchResult {
         val imported = mutableListOf<DictionaryImportItem>()
-        val failed = mutableListOf<DictionaryImportItem>()
+        val failed = mutableListOf<DictionaryImportFailure>()
         items.forEach { item ->
             importedItems += item
             onProgress(item)
             progressMessages += "Importing ${item.displayName}"
             if (item in failedImportItems) {
-                failed += item
+                failed += DictionaryImportFailure(item, UiText.Resource(R.string.dictionary_import_failed))
             } else {
                 imported += item
                 onImport?.invoke()
@@ -689,6 +1026,13 @@ private class FakeDictionaryRepository(
     override suspend fun updatableDictionaries(): List<DictionaryUpdateCandidate> =
         updatableDictionaries
 
+    override fun isStrokeOrderFontInstalled(): Boolean = strokeOrderFontInstalled
+
+    override suspend fun installStrokeOrderFont() {
+        onInstallStrokeOrderFont?.invoke()
+        strokeOrderFontInstalled = true
+    }
+
     override suspend fun updateDictionaries(
         onProgress: (DictionaryUpdateProgress) -> Unit,
     ): DictionaryUpdateSummary =
@@ -714,6 +1058,13 @@ private class FakeDictionaryRepository(
         enabledCalls += "$fileName:$enabled"
         publishCompletedChange()
         return true
+    }
+
+    override suspend fun setDictionaryCategory(fileName: String, category: DictionaryCategory): Boolean {
+        categoryCalls += "$fileName:$category"
+        val changed = onCategory?.invoke(category) ?: true
+        if (changed) publishCompletedChange()
+        return changed
     }
 
     override suspend fun deleteDictionary(type: DictionaryType, fileName: String, title: String): Boolean {

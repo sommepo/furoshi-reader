@@ -1,5 +1,10 @@
 package moe.antimony.hoshi
 
+import moe.antimony.hoshi.features.display.DisplayAccentSource
+import moe.antimony.hoshi.features.reader.ReaderSettingsHostError
+import moe.antimony.hoshi.features.reader.ReaderSettingsHostViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -7,89 +12,110 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
-import androidx.activity.ComponentActivity
+import androidx.appcompat.app.AppCompatActivity
+import moe.antimony.hoshi.ui.theme.SystemThemeObserver
+import moe.antimony.hoshi.ui.theme.nativeThemeReady
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
-import kotlinx.coroutines.launch
-import moe.antimony.hoshi.features.reader.ReaderSettings
+import moe.antimony.hoshi.features.dictionary.PendingDictionaryLookupRequest
 import moe.antimony.hoshi.features.reader.usesDarkInterface
 import moe.antimony.hoshi.features.reader.usesDarkSystemBarIcons
 import moe.antimony.hoshi.features.sasayaki.SasayakiPlaybackReturnAction
 import moe.antimony.hoshi.features.sasayaki.SasayakiPlaybackReturnBookIdExtra
+import moe.antimony.hoshi.features.sync.SyncAttachPrompt
 import moe.antimony.hoshi.features.update.DownloadedUpdatePrompt
 import moe.antimony.hoshi.navigation.AppShell
 import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
 
 @AndroidEntryPoint
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
     @Inject internal lateinit var uiDependencies: HoshiUiDependencies
 
     private var pendingImportUri by mutableStateOf<Uri?>(null)
     private var pendingSasayakiReaderBookId by mutableStateOf<String?>(null)
+    private var pendingDictionaryLookupRequest by mutableStateOf<PendingDictionaryLookupRequest?>(null)
+    private var dictionaryLookupRequestId = 0L
     private var readerKeyEventHandler: ((KeyEvent) -> Boolean)? = null
+
+    @Inject lateinit var systemThemeObserver: SystemThemeObserver
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingImportUri = intent.importUri()
-        pendingSasayakiReaderBookId = intent.sasayakiReaderBookIdOrActivePlayback()
+        if (savedInstanceState == null) {
+            pendingImportUri = intent.importUri()
+            pendingSasayakiReaderBookId = intent.sasayakiReaderBookIdOrActivePlayback()
+            pendingDictionaryLookupRequest = intent.pendingDictionaryLookupRequest()
+        } else {
+            pendingImportUri = savedInstanceState.getString("pendingImportUri")?.let(Uri::parse)
+            pendingSasayakiReaderBookId = savedInstanceState.getString("pendingSasayakiReaderBookId")
+            dictionaryLookupRequestId = savedInstanceState.getLong("dictionaryLookupRequestId")
+            pendingDictionaryLookupRequest = savedInstanceState.getString("pendingDictionaryLookupQuery")?.let {
+                PendingDictionaryLookupRequest(query = it, requestId = dictionaryLookupRequestId)
+            }
+        }
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
         setContent {
-            val readerSettingsRepository = uiDependencies.readerSettingsRepository
-            val scope = rememberCoroutineScope()
-            var readerSettings by remember { mutableStateOf<ReaderSettings?>(null) }
-            LaunchedEffect(readerSettingsRepository) {
-                readerSettingsRepository.settings.collect { settings ->
-                    readerSettings = settings
-                }
-            }
-            val systemDark = isSystemInDarkTheme()
+            val settingsViewModel: ReaderSettingsHostViewModel = hiltViewModel()
+            val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+            val readerSettings = settingsState.settings
+            val systemDark by systemThemeObserver.dark.collectAsStateWithLifecycle()
             val loadedReaderSettings = readerSettings
             LaunchedEffect(loadedReaderSettings?.lockCurrentOrientation) {
                 val settings = loadedReaderSettings ?: return@LaunchedEffect
                 requestedOrientation = requestedOrientationForLockCurrentOrientation(settings.lockCurrentOrientation)
             }
+            val nativeReady = nativeThemeReady(loadedReaderSettings?.displaySettings, systemDark)
             val darkTheme = loadedReaderSettings?.usesDarkInterface(systemDark) ?: systemDark
             val useDarkSystemBarIcons = loadedReaderSettings?.usesDarkSystemBarIcons(systemDark) ?: !systemDark
             CompositionLocalProvider(LocalHoshiUiDependencies provides uiDependencies) {
                 HoshiReaderTheme(
+                    systemDarkTheme = systemDark,
                     darkTheme = darkTheme,
                     eInkMode = loadedReaderSettings?.eInkMode ?: false,
                     useDarkSystemBarIcons = useDarkSystemBarIcons,
+                    accentSeed = loadedReaderSettings?.displaySettings?.takeIf { it.accentSource == DisplayAccentSource.Custom }?.accentSeed,
                 ) {
+                    ReaderSettingsHostError(settingsState, settingsViewModel)
+                    if (!nativeReady) return@HoshiReaderTheme
                     val loadedReaderSettings = readerSettings ?: return@HoshiReaderTheme
                     AppShell(
                         pendingImportUri = pendingImportUri,
                         onPendingImportConsumed = { pendingImportUri = null },
                         pendingSasayakiReaderBookId = pendingSasayakiReaderBookId,
                         onPendingSasayakiReaderConsumed = { pendingSasayakiReaderBookId = null },
+                        pendingDictionaryLookupRequest = pendingDictionaryLookupRequest,
+                        onPendingDictionaryLookupConsumed = { pendingDictionaryLookupRequest = null },
                         readerSettings = loadedReaderSettings,
-                        onReaderSettingsChange = { settings ->
-                            readerSettings = settings
-                            scope.launch {
-                                readerSettingsRepository.update { settings }
-                            }
-                        },
+                        readerSettingsLoadState = settingsState.loadState,
+                        onRetryReaderSettings = settingsViewModel::retry,
+                        onReaderSettingsChange = settingsViewModel::update,
                         onReaderKeyEventHandlerChange = { handler ->
                             readerKeyEventHandler = handler
                         }
                     )
                     DownloadedUpdatePrompt()
+                    SyncAttachPrompt()
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingImportUri", pendingImportUri?.toString())
+        outState.putString("pendingSasayakiReaderBookId", pendingSasayakiReaderBookId)
+        outState.putLong("dictionaryLookupRequestId", dictionaryLookupRequestId)
+        outState.putString("pendingDictionaryLookupQuery", pendingDictionaryLookupRequest?.query)
     }
 
     @SuppressLint("RestrictedApi")
@@ -105,6 +131,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         intent.importUri()?.let { pendingImportUri = it }
         intent.sasayakiReaderBookIdOrActivePlayback()?.let { pendingSasayakiReaderBookId = it }
+        intent.pendingDictionaryLookupRequest()?.let { pendingDictionaryLookupRequest = it }
     }
 
     private fun Intent?.importUri(): Uri? =
@@ -118,6 +145,13 @@ class MainActivity : ComponentActivity() {
         sasayakiReaderBookId()
             ?: takeIf { it?.action == Intent.ACTION_MAIN }
                 ?.let { uiDependencies.sasayakiPlaybackServiceRuntime.activePlaybackBookId() }
+
+    private fun Intent?.pendingDictionaryLookupRequest(): PendingDictionaryLookupRequest? {
+        val nextRequestId = dictionaryLookupRequestId + 1L
+        return PendingDictionaryLookupRequest.fromIntent(this, nextRequestId)?.also {
+            dictionaryLookupRequestId = nextRequestId
+        }
+    }
 }
 
 internal fun requestedOrientationForLockCurrentOrientation(lockCurrentOrientation: Boolean): Int =

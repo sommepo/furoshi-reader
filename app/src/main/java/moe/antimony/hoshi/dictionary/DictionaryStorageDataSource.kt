@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.dictionary
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import javax.inject.Inject
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.di.FilesDir
@@ -70,11 +72,22 @@ internal class DictionaryStorageDataSource(
             DictionaryManager.moveDictionaries(loadDictionaries(type), fromIndex, toIndex)
         }
 
+    fun configWithDictionaryCategory(
+        fileName: String,
+        category: DictionaryCategory,
+    ): DictionaryConfig =
+        currentConfig().copyForType(DictionaryType.Term) { entries ->
+            entries.map { entry ->
+                if (entry.fileName == fileName) entry.copy(category = category) else entry
+            }
+        }
+
     fun configWithImportedDictionaryReplacing(
         type: DictionaryType,
         replacementFileName: String,
         enabled: Boolean,
         order: Int,
+        category: DictionaryCategory,
     ): DictionaryConfig =
         currentConfig().copyForType(type) {
             val dictionaries = loadDictionaries(type)
@@ -84,12 +97,16 @@ internal class DictionaryStorageDataSource(
             val ordered = dictionaries
                 .filterNot { dictionary -> dictionary.path.name == replacementFileName }
                 .toMutableList()
-            ordered.add(order.coerceIn(0, ordered.size), replacement.copy(isEnabled = enabled))
+            ordered.add(
+                order.coerceIn(0, ordered.size),
+                replacement.copy(isEnabled = enabled, category = category),
+            )
             ordered.mapIndexed { index, dictionary ->
                 DictionaryConfig.DictionaryEntry(
                     fileName = dictionary.path.name,
                     isEnabled = if (dictionary.path.name == replacementFileName) enabled else dictionary.isEnabled,
                     order = index,
+                    category = dictionary.category,
                 )
             }
         }
@@ -100,10 +117,11 @@ internal class DictionaryStorageDataSource(
         replacementFileName: String,
         enabled: Boolean,
         order: Int,
+        category: DictionaryCategory,
     ) {
         val profiles = profileRepository?.state?.value?.profiles
         if (profiles == null) {
-            saveConfig(configWithImportedDictionaryReplacing(type, replacementFileName, enabled, order))
+            saveConfig(configWithImportedDictionaryReplacing(type, replacementFileName, enabled, order, category))
             return
         }
 
@@ -154,10 +172,31 @@ internal class DictionaryStorageDataSource(
             dictionary.index.title == index.title
         }
 
-    fun enabledDictionaryPaths(type: DictionaryType): List<File> =
-        loadDictionaries(type)
-            .filter { it.isEnabled }
-            .map { it.path }
+    fun manualImportTarget(type: DictionaryType, imported: ImportedDictionary): File {
+        val target = typeDirectory(type).resolve(imported.fileName)
+        val installed = storedDictionaries(type)
+        val atTarget = installed.firstOrNull { it.path == target }
+        if (atTarget?.index?.title == imported.index.title) return target
+
+        val matching = installed.filter { it.index.title == imported.index.title }.minByOrNull { it.path.name }
+        if (matching != null) return matching.path
+        if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw DictionaryImportException(
+                DictionaryImportFailureKind.WriteFiles,
+                "Dictionary directory ${target.name} does not have a matching index title",
+            )
+        }
+        return target
+    }
+
+    fun enabledDictionaryPaths(profileId: String): Map<DictionaryType, List<File>> {
+        val config = loadConfig(configFile(profileId))
+        return DictionaryType.entries.associateWith { type ->
+            DictionaryManager.collectDictionaries(storedDictionaries(type), config.entriesForType(type))
+                .filter { it.isEnabled }
+                .map { it.path }
+        }
+    }
 
     fun typeDirectory(type: DictionaryType): File =
         File(dictionariesDir, type.directoryName)
@@ -197,6 +236,11 @@ internal class DictionaryStorageDataSource(
             configFile = configFile,
             unconfiguredDictionariesEnabled = unconfiguredDictionariesEnabled,
         ),
+        kanjiDictionaries = configEntries(
+            type = DictionaryType.Kanji,
+            configFile = configFile,
+            unconfiguredDictionariesEnabled = unconfiguredDictionariesEnabled,
+        ),
     )
 
     private fun configEntries(
@@ -209,7 +253,12 @@ internal class DictionaryStorageDataSource(
             configFile = configFile,
             unconfiguredDictionariesEnabled = unconfiguredDictionariesEnabled,
         ).mapIndexed { index, dictionary ->
-            DictionaryConfig.DictionaryEntry(dictionary.path.name, dictionary.isEnabled, index)
+            DictionaryConfig.DictionaryEntry(
+                fileName = dictionary.path.name,
+                isEnabled = dictionary.isEnabled,
+                order = index,
+                category = dictionary.category,
+            )
         }
 
     private fun loadDictionaries(
@@ -255,6 +304,7 @@ private val EmptyDictionaryConfig = DictionaryConfig(
     termDictionaries = emptyList(),
     frequencyDictionaries = emptyList(),
     pitchDictionaries = emptyList(),
+    kanjiDictionaries = emptyList(),
 )
 
 private fun DictionaryConfig.entriesForType(type: DictionaryType): List<DictionaryConfig.DictionaryEntry> =
@@ -262,6 +312,7 @@ private fun DictionaryConfig.entriesForType(type: DictionaryType): List<Dictiona
         DictionaryType.Term -> termDictionaries
         DictionaryType.Frequency -> frequencyDictionaries
         DictionaryType.Pitch -> pitchDictionaries
+        DictionaryType.Kanji -> kanjiDictionaries
     }
 
 private fun DictionaryConfig.copyForType(
@@ -271,6 +322,7 @@ private fun DictionaryConfig.copyForType(
     DictionaryType.Term -> copy(termDictionaries = transform(termDictionaries))
     DictionaryType.Frequency -> copy(frequencyDictionaries = transform(frequencyDictionaries))
     DictionaryType.Pitch -> copy(pitchDictionaries = transform(pitchDictionaries))
+    DictionaryType.Kanji -> copy(kanjiDictionaries = transform(kanjiDictionaries))
 }
 
 private fun DictionaryConfig.withUpdatedDictionaryReplacement(

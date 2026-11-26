@@ -1,6 +1,10 @@
 package moe.antimony.hoshi.features.reader
 
 import androidx.compose.ui.graphics.Color
+import moe.antimony.hoshi.features.display.AppDisplaySettings
+import moe.antimony.hoshi.features.display.DisplayPalettePreset
+import moe.antimony.hoshi.features.display.DisplayPaletteSlot
+import moe.antimony.hoshi.features.display.DisplayPaletteSelection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -9,7 +13,102 @@ import java.io.File
 
 class ReaderSettingsTest {
     @Test
-    fun defaultsMatchIosUserConfigFirstRunValuesWithAndroidFontPreset() {
+    fun projectedReaderUsesIndependentEInkBrightness() {
+        for (dark in listOf(false, true)) {
+            val settings = ReaderSettings(
+                displaySettings = AppDisplaySettings(
+                    autoSwitch = false,
+                    manualPaletteSlot = if (dark) DisplayPaletteSlot.Light else DisplayPaletteSlot.Dark,
+                    eInkMode = true,
+                    eInkDarkTheme = dark,
+                ),
+            )
+            val projected = settings.resolvedForDisplay(systemDark = !dark)
+            assertEquals(dark, projected.usesDarkInterface(!dark))
+            assertEquals(settings.backgroundColor(!dark), projected.backgroundColor(!dark))
+            assertEquals(settings.textColorCss(!dark), projected.textColorCss(!dark))
+        }
+    }
+
+    @Test
+    fun globalDisplaySettingsDriveExistingReaderColorAndThemeHelpers() {
+        val settings = ReaderSettings(
+            theme = ReaderTheme.Light,
+            displaySettings = AppDisplaySettings(
+                autoSwitch = true,
+                eInkMode = false,
+                lightPalette = DisplayPaletteSelection(DisplayPalettePreset.Sepia),
+                darkPalette = DisplayPaletteSelection(
+                    preset = DisplayPalettePreset.Custom,
+                    customBackgroundColor = 0xCC101820L,
+                    customTextColor = 0x80203040L,
+                    customInfoColor = 0x40506070L,
+                ),
+            ),
+        )
+
+        assertEquals(0xFFF2E2C9L, settings.backgroundColor(systemDark = false))
+        assertEquals("#332A1B", settings.textColorCss(systemDark = false))
+        assertTrue(settings.usesSepiaLightContent(systemDark = false))
+        assertEquals(0xCC101820L, settings.backgroundColor(systemDark = true))
+        assertEquals("#20304080", settings.textColorCss(systemDark = true))
+        assertTrue(settings.usesDarkInterface(systemDark = true))
+    }
+
+    @Test
+    fun resolvedForDisplayProjectsEInkBrightnessAndRetainsUnderlyingCustomColors() {
+        val global = AppDisplaySettings(
+            autoSwitch = true,
+            eInkMode = true,
+            darkPalette = DisplayPaletteSelection(
+                preset = DisplayPalettePreset.Custom,
+                customBackgroundColor = 0xFF101820L,
+                customTextColor = 0xFFE0E8F0L,
+                customInfoColor = 0xFF8090A0L,
+            ),
+        )
+
+        val projected = ReaderSettings(displaySettings = global).resolvedForDisplay(systemDark = true)
+
+        assertEquals(ReaderTheme.Dark, projected.theme)
+        assertEquals(ReaderInterfaceTheme.Dark, projected.uiTheme)
+        assertEquals(0xFF101820L, projected.customBackgroundColor)
+        assertEquals(0xFFE0E8F0L, projected.customTextColor)
+        assertEquals(0xFF8090A0L, projected.customInfoColor)
+        assertTrue(projected.eInkMode)
+    }
+
+    @Test
+    fun resolvedForDisplayProjectsDarkSepiaPresetColors() {
+        val projected = ReaderSettings(
+            displaySettings = AppDisplaySettings(
+                autoSwitch = false,
+                manualPaletteSlot = DisplayPaletteSlot.Dark,
+                darkPalette = DisplayPaletteSelection(DisplayPalettePreset.DarkSepia),
+            ),
+        ).resolvedForDisplay(systemDark = false)
+
+        assertEquals(ReaderTheme.Custom, projected.theme)
+        assertEquals(ReaderInterfaceTheme.Dark, projected.uiTheme)
+        assertEquals(0xFF17150FL, projected.customBackgroundColor)
+        assertEquals(0xFFF2E2C9L, projected.customTextColor)
+    }
+
+    @Test
+    fun selectingFontVariantUpdatesStableIdsAndPerFamilyMemory() {
+        val family = ReaderRecommendedFontCatalog.families.first { it.id == "recommended:kleeone" }
+        val variant = family.variants.first { it.weight == 600 }
+
+        val selected = ReaderSettings().withFontSelection(family, variant)
+
+        assertEquals("Klee One", selected.selectedFont)
+        assertEquals(family.id, selected.selectedFontFamilyId)
+        assertEquals(variant.id, selected.selectedFontVariantId)
+        assertEquals(variant.id, selected.fontVariantSelections[family.id])
+    }
+
+    @Test
+    fun defaultsFollowIosFirstRunSettingsWithAndroidOverrides() {
         val settings = ReaderSettings()
 
         assertFalse(settings.eInkMode)
@@ -30,19 +129,18 @@ class ReaderSettingsTest {
         assertEquals(0xFF999999L, settings.customInfoColor)
         assertFalse(settings.continuousMode)
         assertFalse(settings.blurImages)
-        assertFalse(settings.enableStatistics)
-        assertTrue(settings.showStatisticsTab)
-        assertEquals(StatisticsAutostartMode.Off, settings.statisticsAutostartMode)
+        assertFalse(settings.statisticsAutostartOnBookOpen)
+        assertFalse(settings.statisticsAutostartOnPageTurn)
         assertFalse(settings.showStatisticsToggle)
         assertFalse(settings.showReadingSpeed)
         assertFalse(settings.showReadingTime)
         assertTrue(settings.showProgress)
         assertFalse(settings.showChapterProgress)
-        assertEquals(20, settings.chapterSwipeDistance)
         assertEquals(72, settings.pageSwipeThresholdPx)
         assertTrue(settings.popupSwipeToDismiss)
         assertEquals(30, settings.popupSwipeThreshold)
         assertFalse(settings.openLastReadBookOnLaunch)
+        assertFalse(settings.exitReaderOnFirstBack)
     }
 
     @Test
@@ -63,57 +161,21 @@ class ReaderSettingsTest {
     }
 
     @Test
-    fun statisticsAutostartModesUseIosRawLabels() {
-        assertEquals("Off", StatisticsAutostartMode.Off.rawValue)
-        assertEquals("Page Turn", StatisticsAutostartMode.PageTurn.rawValue)
-        assertEquals("On", StatisticsAutostartMode.On.rawValue)
-    }
-
-    @Test
-    fun enablingStatisticsTurnsOnReaderDisplayStatisticsControls() {
-        val settings = ReaderSettings(
-            enableStatistics = false,
-            showStatisticsToggle = false,
-            showReadingSpeed = false,
-            showReadingTime = false,
+    fun legacyStatisticsAutostartModesMapToIndependentTriggers() {
+        val cases = listOf(
+            null to (false to false),
+            "Off" to (false to false),
+            "On" to (true to false),
+            "Page Turn" to (false to true),
+            "Unexpected" to (false to false),
         )
 
-        val enabled = settings.withStatisticsEnabled(true)
+        cases.forEach { (rawValue, expected) ->
+            val migrated = migrateLegacyStatisticsAutostart(rawValue)
 
-        assertTrue(enabled.enableStatistics)
-        assertTrue(enabled.showStatisticsToggle)
-        assertTrue(enabled.showReadingSpeed)
-        assertTrue(enabled.showReadingTime)
-    }
-
-    @Test
-    fun statisticsDisplayControlsRemainUserControlledAfterAlreadyEnabled() {
-        val settings = ReaderSettings(
-            enableStatistics = true,
-            showStatisticsToggle = false,
-            showReadingSpeed = false,
-            showReadingTime = false,
-        )
-
-        val enabled = settings.withStatisticsEnabled(true)
-
-        assertTrue(enabled.enableStatistics)
-        assertFalse(enabled.showStatisticsToggle)
-        assertFalse(enabled.showReadingSpeed)
-        assertFalse(enabled.showReadingTime)
-    }
-
-    @Test
-    fun statisticsTabVisibilityRemainsUserControlledWhenEnablingStatistics() {
-        val settings = ReaderSettings(
-            enableStatistics = false,
-            showStatisticsTab = false,
-        )
-
-        val enabled = settings.withStatisticsEnabled(true)
-
-        assertTrue(enabled.enableStatistics)
-        assertFalse(enabled.showStatisticsTab)
+            assertEquals(expected.first, migrated.onBookOpen)
+            assertEquals(expected.second, migrated.onPageTurn)
+        }
     }
 
     @Test
@@ -147,9 +209,9 @@ class ReaderSettingsTest {
         assertTrue(css.contains("margin-left: 1.4em !important;"))
         assertFalse(css.contains("margin-top: 1.4em !important;"))
         assertFalse(css.contains("margin-bottom: 1.4em !important;"))
-        assertTrue(css.contains("column-gap: calc(var(--hoshi-vertical-padding-gap, 8vh) + 28px);"))
+        assertTrue(css.contains("column-gap: var(--hoshi-vertical-padding-gap, 8vh);"))
         assertTrue(css.contains("padding: var(--hoshi-vertical-padding-block, 4.0vh) 6.0vw !important;"))
-        assertTrue(css.contains("padding-bottom: calc(var(--hoshi-vertical-padding-block, 4.0vh) + 28px) !important;"))
+        assertTrue(css.contains("padding-bottom: var(--hoshi-vertical-padding-block, 4.0vh) !important;"))
     }
 
     @Test
@@ -165,7 +227,7 @@ class ReaderSettingsTest {
             viewportCssHeight = 720,
         )
 
-        assertEquals(742, layout.pageHeightPx)
+        assertEquals(720, layout.pageHeightPx)
         assertEquals(720, layout.visibleHeightPx)
         assertEquals(360, layout.pageWidthPx)
         assertEquals(36.0, layout.verticalPaddingBlockPx, 0.0)
@@ -174,7 +236,7 @@ class ReaderSettingsTest {
         assertEquals(648, layout.imageMaxHeightPx)
 
         val css = layout.cssVariables()
-        assertTrue(css.contains("--page-height: 742px;"))
+        assertTrue(css.contains("--page-height: 720px;"))
         assertTrue(css.contains("--hoshi-reader-visible-height: 720px;"))
         assertTrue(css.contains("--page-width: 360px;"))
         assertTrue(css.contains("--hoshi-vertical-padding-block: 36.0px;"))
@@ -262,6 +324,70 @@ class ReaderSettingsTest {
     }
 
     @Test
+    fun readerCssUsesRealFacesAndSelectedVariableWeight() {
+        val spec = ReaderFontRenderSpec(
+            familyId = "recommended:notosansjp",
+            variantId = "wght-600-normal",
+            cssFamily = "hoshi-font-recommended-notosansjp",
+            displayName = "Noto Sans JP",
+            weight = 600,
+            italic = false,
+            variationSettings = mapOf("wght" to 600f),
+            faces = listOf(
+                ReaderFontFace(
+                    url = "https://appassets.androidplatform.net/fonts/System/NotoSansJP-wght.ttf",
+                    weight = 400,
+                    italic = false,
+                    variableWeightRange = 100..900,
+                ),
+                ReaderFontFace(
+                    url = "https://appassets.androidplatform.net/fonts/System/NotoSansJP-wght.ttf",
+                    weight = 600,
+                    italic = false,
+                    variableWeightRange = 100..900,
+                ),
+            ),
+        )
+
+        val css = ReaderContentStyles.styleTag(
+            settings = ReaderSettings(
+                selectedFont = "Noto Sans JP",
+                selectedFontFamilyId = spec.familyId,
+                selectedFontVariantId = spec.variantId,
+            ),
+            fontRenderSpec = spec,
+        )
+
+        assertTrue(css.contains("font-family: 'hoshi-font-recommended-notosansjp';"))
+        assertTrue(css.contains("font-weight: 100 900;"))
+        assertEquals(1, css.windowed("@font-face".length).count { it == "@font-face" })
+        assertTrue(css.contains("font-weight: 600 !important;"))
+        assertTrue(css.contains("font-variation-settings: 'wght' 600 !important;"))
+    }
+
+    @Test
+    fun publisherRenderSpecLeavesFamilyStyleAndWeightUntouched() {
+        val spec = ReaderFontRenderSpec(
+            familyId = ReaderFontManager.publisherFamilyId,
+            variantId = ReaderFontManager.publisherVariantId,
+            cssFamily = null,
+            displayName = ReaderFontManager.publisherFont,
+            weight = 400,
+            italic = false,
+            publisherFont = true,
+        )
+
+        val css = ReaderContentStyles.styleTag(
+            settings = ReaderSettings(selectedFont = ReaderFontManager.publisherFont),
+            fontRenderSpec = spec,
+        )
+
+        assertFalse(css.contains("font-family:"))
+        assertFalse(css.contains("font-weight:"))
+        assertFalse(css.contains("font-style:"))
+    }
+
+    @Test
     fun horizontalReaderCssUsesIosWritingModeMapping() {
         val css = ReaderContentStyles.styleTag(ReaderSettings(verticalWriting = false))
 
@@ -272,12 +398,25 @@ class ReaderSettingsTest {
     fun continuousReaderCssUsesScrollableIosLayoutInsteadOfPagedColumns() {
         val css = ReaderContentStyles.styleTag(ReaderSettings(viewMode = ReaderViewMode.Continuous))
 
-        assertTrue(css.contains("overflow-y: hidden !important;"))
-        assertTrue(css.lines().any { it.trim() == "height: var(--hoshi-continuous-height, 100vh) !important;" })
-        assertFalse(css.contains("overflow: hidden !important;"))
-        assertFalse(css.contains("height: var(--page-height, 100vh) !important;"))
-        assertFalse(css.contains("column-width: var(--page-width, 100vw) !important;"))
-        assertFalse(css.contains("column-gap:"))
+        val body = cssDeclarationsForSelector(css, "body")
+        val root = cssDeclarationsForSelector(css, "html")
+        assertEquals("fixed !important", body["position"])
+        assertEquals("auto !important", body["overflow-x"])
+        assertEquals("hidden !important", body["overflow-y"])
+        assertEquals("none auto !important", body["overscroll-behavior"])
+        assertEquals("var(--hoshi-continuous-height, 100.0vh) !important", body["height"])
+        assertEquals("hidden !important", root["overflow"])
+        assertFalse(body.containsKey("column-width"))
+        assertFalse(body.containsKey("column-gap"))
+    }
+
+    @Test
+    fun horizontalContinuousReaderDisablesOverscrollOnTheVerticalAxis() {
+        val css = ReaderContentStyles.styleTag(
+            ReaderSettings(viewMode = ReaderViewMode.Continuous, verticalWriting = false),
+        )
+
+        assertEquals("auto none !important", cssDeclarationsForSelector(css, "body")["overscroll-behavior"])
     }
 
     @Test
@@ -562,6 +701,28 @@ class ReaderSettingsTest {
     }
 
     @Test
+    fun readerGaijiUsesReaderTextColorMaskForEverySemanticClass() {
+        val contentCss = ReaderContentStyles.styleTag(
+            settings = ReaderSettings(
+                theme = ReaderTheme.Custom,
+                uiTheme = ReaderInterfaceTheme.Light,
+                customBackgroundColor = 0xFFD0B2CA,
+                customTextColor = 0xFF5F8FFF,
+            ),
+        )
+
+        assertEquals("#5f8fff", cssCustomProperty(contentCss, "--hoshi-text-color"))
+        listOf("img[class*=\"gaiji\" i]", "img.hoshi-text-color-image").forEach { selector ->
+            val declarations = cssDeclarationsForSelector(contentCss, selector)
+            assertEquals(
+                "url(\"#hoshi-gaiji-text-color-filter\") !important",
+                declarations["filter"],
+            )
+            assertEquals("normal !important", declarations["mix-blend-mode"])
+        }
+    }
+
+    @Test
     fun eInkModeOverridesCustomThemeContentColors() {
         val settings = ReaderSettings(
             theme = ReaderTheme.Custom,
@@ -579,11 +740,22 @@ class ReaderSettingsTest {
     fun readerCssIncludesIosWebKitSelectionAndSizingRules() {
         val css = ReaderContentStyles.styleTag()
 
-        assertTrue(css.contains("-webkit-line-box-contain: block glyphs replaced;"))
         assertTrue(css.contains("-webkit-text-size-adjust: none !important;"))
         assertTrue(css.contains("ruby > rt, ruby > rp"))
         assertTrue(css.contains("-webkit-user-select: none;"))
         assertTrue(css.contains("user-select: none;"))
+    }
+
+    @Test
+    fun readerRootSizeLimitsAreClearedInEveryMode() {
+        for (mode in ReaderViewMode.entries) for (vertical in listOf(true, false)) {
+            val css = ReaderContentStyles.styleTag(ReaderSettings(viewMode = mode, verticalWriting = vertical))
+            for (selector in listOf("html", "body")) {
+                val declarations = cssDeclarationsForSelector(css, selector)
+                assertEquals("$mode vertical=$vertical $selector max-width", "none !important", declarations["max-width"])
+                assertEquals("$mode vertical=$vertical $selector max-height", "none !important", declarations["max-height"])
+            }
+        }
     }
 
     @Test
@@ -617,82 +789,20 @@ class ReaderSettingsTest {
     }
 
     @Test
-    fun visualNovelReaderCssResetsNestedColumnCounts() {
-        val visualNovelCss = ReaderContentStyles.styleTag(
-            ReaderSettings(viewMode = ReaderViewMode.VisualNovel),
-        )
-        val declarations = cssDeclarationsForSelector(visualNovelCss, ".hoshi-vn-content *")
-
-        assertEquals("auto !important", declarations["column-count"])
-        assertEquals("auto !important", declarations["-webkit-column-count"])
-    }
-
-    @Test
-    fun visualNovelReaderCssCentersWithinVisibleViewportInsteadOfPageOverlap() {
-        val css = ReaderContentStyles.styleTag(
-            ReaderSettings(
-                viewMode = ReaderViewMode.VisualNovel,
-                verticalWriting = true,
-                fontSize = 28,
-                verticalPadding = 8,
-                horizontalPadding = 12,
-            ),
-        )
-
-        val stage = cssDeclarationsForSelector(css, ".hoshi-vn-stage")
-        val screen = cssDeclarationsForSelector(css, ".hoshi-vn-screen")
-        val content = cssDeclarationsForSelector(css, ".hoshi-vn-content")
-        val contentSvg = cssDeclarationsForSelector(css, ".hoshi-vn-content svg")
-
-        assertEquals("var(--hoshi-reader-visible-height, var(--page-height, 100vh)) !important", stage["height"])
-        assertEquals("flex !important", screen["display"])
-        assertEquals("center !important", screen["align-items"])
-        assertEquals("center !important", screen["justify-content"])
-        assertEquals("100% !important", screen["height"])
-        assertEquals("var(--hoshi-vertical-padding-block, 4.0vh) 6.0vw !important", screen["padding"])
-        assertEquals("var(--hoshi-vertical-padding-block, 4.0vh) !important", screen["padding-bottom"])
-        assertEquals("100% !important", content["max-width"])
-        assertEquals("100% !important", content["max-height"])
-        assertEquals("visible !important", content["overflow"])
-        assertEquals("allow-end !important", content["hanging-punctuation"])
-        assertEquals("var(--hoshi-image-max-width, 88vw) !important", contentSvg["width"])
-        assertEquals("var(--hoshi-image-max-height, calc(var(--page-height, 100vh) - 28px)) !important", contentSvg["height"])
-        assertFalse(content.containsValue("calc(100% - 28px) !important"))
-    }
-
-    @Test
-    fun visualNovelContentKeepsTheReaderHangingPunctuationContractWhenTextIsNotJustified() {
-        val paginatedCss = ReaderContentStyles.styleTag(
-            ReaderSettings(viewMode = ReaderViewMode.Paginated),
-        )
-        val visualNovelCss = ReaderContentStyles.styleTag(
-            ReaderSettings(viewMode = ReaderViewMode.VisualNovel),
-        )
-        val visualNovelContent = cssDeclarationsForSelector(visualNovelCss, ".hoshi-vn-content")
-
-        assertTrue(paginatedCss.contains("hanging-punctuation: allow-end !important;"))
-        assertFalse(paginatedCss.contains("hanging-punctuation: none !important;"))
-        assertEquals("allow-end !important", visualNovelContent["hanging-punctuation"])
-        assertFalse(visualNovelCss.contains("hanging-punctuation: none !important;"))
-    }
-
-    @Test
-    fun visualNovelContentDoesNotForceHangingPunctuationWhenTextIsJustified() {
-        val visualNovelCss = ReaderContentStyles.styleTag(
-            ReaderSettings(viewMode = ReaderViewMode.VisualNovel, justifyText = true),
-        )
-        val visualNovelContent = cssDeclarationsForSelector(visualNovelCss, ".hoshi-vn-content")
-
-        assertFalse(visualNovelContent.containsKey("hanging-punctuation"))
-        assertFalse(visualNovelCss.contains("hanging-punctuation: allow-end !important;"))
-        assertFalse(visualNovelCss.contains("hanging-punctuation: none !important;"))
+    fun paragraphUsesPaginatedColumnsAndUpstreamFragmentStyling() {
+        val css = ReaderContentStyles.styleTag(ReaderSettings(paragraphMode = true))
+        assertTrue(css.contains("column-fill: auto !important"))
+        assertTrue(css.contains("p.hoshi-paragraph"))
+        assertTrue(css.contains(".hoshi-fragment + .hoshi-fragment"))
+        assertFalse(ReaderContentStyles.styleTag(ReaderSettings()).contains("p.hoshi-paragraph"))
+        assertFalse(ReaderContentStyles.styleTag(ReaderSettings(viewMode = ReaderViewMode.Continuous, paragraphMode = true)).contains("p.hoshi-paragraph"))
     }
 
     @Test
     fun readerCssUsesIosAppearanceFlags() {
         val css = ReaderContentStyles.styleTag(
             ReaderSettings(
-                hideFurigana = true,
+                furiganaMode = FuriganaMode.Hidden,
                 avoidPageBreak = true,
                 justifyText = true,
             ),
@@ -731,25 +841,19 @@ class ReaderSettingsTest {
             surfaceVariant = Color.White,
             primaryContainer = Color.Black,
             onPrimaryContainer = Color.White,
-            outlineVariant = Color.Black,
         )
 
         assertEquals(Color.White, colors.container)
         assertEquals(Color.Black, colors.selected)
         assertEquals(Color.White, colors.selectedContent)
         assertEquals(Color.Black, colors.unselectedContent)
-        assertEquals(Color.Black, colors.border)
     }
 
-    private fun cssDeclarationsForSelector(css: String, selector: String): Map<String, String> {
-        val escapedSelector = Regex.escape(selector)
-        val block = Regex("""$escapedSelector\s*\{([^}]*)}""")
-            .find(css)
-            ?.groupValues
-            ?.get(1)
-            ?: return emptyMap()
-        return block
-            .split(";")
+    private fun cssDeclarationsForSelector(css: String, selector: String): Map<String, String> =
+        Regex("""([^{}]+)\{([^{}]*)}""")
+            .findAll(css)
+            .filter { match -> match.groupValues[1].split(",").any { it.trim() == selector } }
+            .flatMap { it.groupValues[2].split(";").asSequence() }
             .mapNotNull { declaration ->
                 val separator = declaration.indexOf(":")
                 if (separator < 0) return@mapNotNull null
@@ -757,6 +861,17 @@ class ReaderSettingsTest {
                 val value = declaration.substring(separator + 1).trim()
                 if (name.isEmpty() || value.isEmpty()) null else name to value
             }
-            .toMap()
-    }
+            .fold(mutableMapOf<String, String>()) { declarations, (name, value) ->
+                if (declarations[name]?.endsWith("!important") != true || value.endsWith("!important")) {
+                    declarations[name] = value
+                }
+                declarations
+            }
+
+    private fun cssCustomProperty(css: String, property: String): String? =
+        Regex("""${Regex.escape(property)}\s*:\s*([^;]+);""")
+            .find(css)
+            ?.groupValues
+            ?.get(1)
+            ?.trim()
 }

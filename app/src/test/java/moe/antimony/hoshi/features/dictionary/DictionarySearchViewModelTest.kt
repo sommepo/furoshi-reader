@@ -1,14 +1,20 @@
 package moe.antimony.hoshi.features.dictionary
 
+import moe.antimony.hoshi.R
+
 import de.manhhao.hoshi.FrequencyEntry
 import de.manhhao.hoshi.GlossaryEntry
 import de.manhhao.hoshi.LookupResult
 import de.manhhao.hoshi.PitchEntry
 import de.manhhao.hoshi.TermResult
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
@@ -19,14 +25,114 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import moe.antimony.hoshi.ui.UiText
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class DictionarySearchViewModelTest {
     @Test
-    fun initializesLookupQueryLikePreviousComposableLaunchEffect() {
+    fun searchAndRedirectUseCurrentProfileFrequencySettings() {
+        val settings = DictionarySettings(frequencySortOrder = FrequencySortOrder.Descending, frequencySortDictionary = "Count")
+        val repository = FakeDictionarySearchRepository(dictionarySettings = settings, lookupResults = listOf(lookupResult("猫")))
+        val viewModel = viewModel(repository)
+        viewModel.applyExternalLookup("猫")
+        assertEquals(settings.lookupOptions(), repository.lookupOptions.last())
+        viewModel.lookupRootRedirect("猫")
+        assertEquals(settings.lookupOptions(), repository.lookupOptions.last())
+        repository.dictionarySettingsFlow.value = settings.copy(frequencySortOrder = FrequencySortOrder.Disabled)
+        viewModel.lookupRedirect("猫")
+        assertEquals(settings.copy(frequencySortOrder = FrequencySortOrder.Disabled).lookupOptions(), repository.lookupOptions.last())
+    }
+
+    @Test
+    fun restoredSourceHistoryUpdatesRootMiningContextInBothDirections() {
+        listOf("猫と猫" to listOf(0, 2), "𠮟猫と猫" to listOf(2, 4)).forEach { (sentence, offsets) ->
+            val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("猫")))
+            val viewModel = viewModel(repository)
+            viewModel.applyExternalLookup(sentence)
+            viewModel.lookupRootRedirect(sentence.substring(offsets[0]))
+            viewModel.lookupRootRedirect(sentence.substring(offsets[1]))
+            viewModel.navigateBack()
+            viewModel.restoreRootSourceHistory(offsets[0])
+            assertEquals(offsets[0], viewModel.uiState.value.sentenceOffset)
+            assertEquals(sentence, viewModel.rootMiningContext().sentence)
+            assertEquals(offsets[0], viewModel.rootMiningContext().sentenceOffset)
+            viewModel.navigateForward()
+            viewModel.restoreRootSourceHistory(offsets[1])
+            assertEquals(offsets[1], viewModel.rootMiningContext().sentenceOffset)
+            viewModel.restoreRootSourceHistory(null)
+            assertNull(viewModel.rootMiningContext().sentenceOffset)
+            assertEquals(sentence, viewModel.uiState.value.lastQuery)
+        }
+    }
+
+    @Test
+    fun sourceRedirectPreservesOriginalQueryAndTracksUtf16SuffixForMining() {
+        val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("前")))
+        val viewModel = viewModel(repository)
+        viewModel.applyExternalLookup("前𠮟る後")
+        repository.lookupResults = listOf(lookupResult("る"))
+
+        viewModel.lookupRootRedirect("る後")
+
+        val state = viewModel.uiState.value
+        assertEquals("前𠮟る後", state.query)
+        assertEquals("前𠮟る後", state.lastQuery)
+        assertEquals(3, state.sentenceOffset)
+        assertEquals("る", state.results.single().matched)
+        assertEquals(1, state.backCount)
+        viewModel.lookupRootRedirect("別")
+        assertNull(viewModel.uiState.value.sentenceOffset)
+    }
+
+    @Test
+    fun sourceRedirectUsesExactSuffixAndFailedRedirectPreservesState() {
+        val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("前")))
+        val viewModel = viewModel(repository)
+        viewModel.applyExternalLookup("前 猫 後")
+        viewModel.lookupRootRedirect(" 猫 後")
+        assertEquals(" 猫 後:16:16", repository.lookupCalls.last())
+        assertEquals(1, viewModel.uiState.value.sentenceOffset)
+        val before = viewModel.uiState.value
+        repository.lookupResults = emptyList()
+        assertTrue(viewModel.lookupRootRedirect("後").isEmpty())
+        assertEquals(before, viewModel.uiState.value)
+        assertTrue(viewModel.lookupRootRedirect("  ").isEmpty())
+        assertEquals(before, viewModel.uiState.value)
+        repository.error = IllegalStateException("lookup failed")
+        assertTrue(viewModel.lookupRootRedirect("後").isEmpty())
+        assertEquals(before, viewModel.uiState.value)
+    }
+
+    @Test
+    fun newLookupResetFailureAndProfileChangeClearSourceOffset() {
+        val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("前")))
+        val viewModel = viewModel(repository)
+        viewModel.onEffectiveProfileChanged("japanese")
+        fun redirect() {
+            viewModel.applyExternalLookup("前𠮟る後")
+            viewModel.lookupRootRedirect("る後")
+            assertEquals(3, viewModel.uiState.value.sentenceOffset)
+        }
+        redirect()
+        viewModel.runLookup()
+        assertNull(viewModel.uiState.value.sentenceOffset)
+        redirect()
+        viewModel.resetSearch()
+        assertNull(viewModel.uiState.value.sentenceOffset)
+        redirect()
+        viewModel.onEffectiveProfileChanged("english")
+        assertNull(viewModel.uiState.value.sentenceOffset)
+        redirect()
+        repository.error = IllegalStateException("lookup failed")
+        viewModel.runLookup()
+        assertNull(viewModel.uiState.value.sentenceOffset)
+    }
+
+    @Test
+    fun ensuresLookupQueryIsReadyOnInitialization() {
         val repository = FakeDictionarySearchRepository()
 
         viewModel(repository)
 
-        assertEquals(1, repository.rebuildCount)
+        assertEquals(1, repository.ensureReadyCount)
     }
 
     @Test
@@ -51,7 +157,7 @@ class DictionarySearchViewModelTest {
         assertFalse(state.isSearching)
         assertNull(state.errorMessage)
         assertEquals(listOf("猫:2:7"), repository.lookupCalls)
-        assertEquals(2, repository.rebuildCount)
+        assertEquals(2, repository.ensureReadyCount)
         assertEquals(1, state.results.size)
         assertEquals("猫", state.results.single().matched)
         assertEquals(mapOf("JMdict" to ".entry {}"), state.dictionaryStyles)
@@ -79,6 +185,30 @@ class DictionarySearchViewModelTest {
         assertFalse(state.hasResults)
         assertTrue(state.hasSearched)
         assertEquals(emptyList<String>(), repository.lookupCalls)
+    }
+
+    @Test
+    fun clearingAndEditingQueryPreservesRenderedSearchWithoutRunningLookup() {
+        val repository = FakeDictionarySearchRepository(
+            lookupResults = listOf(lookupResult("猫")),
+            dictionaryStyles = mapOf("JMdict" to ".entry {}"),
+        )
+        val viewModel = viewModel(repository)
+        viewModel.applyExternalLookup("猫")
+        viewModel.recordLookupRedirected(1)
+        viewModel.recordLookupRedirected(2)
+        viewModel.navigateBack()
+        viewModel.setPopups(listOf(popup("child")))
+        val previous = viewModel.uiState.value
+        val ensureReadyCount = repository.ensureReadyCount
+
+        for (query in listOf("", "", "犬")) {
+            viewModel.updateQuery(query)
+
+            assertEquals(previous.copy(query = query), viewModel.uiState.value)
+            assertEquals(listOf("猫:16:16"), repository.lookupCalls)
+            assertEquals(ensureReadyCount, repository.ensureReadyCount)
+        }
     }
 
     @Test
@@ -113,6 +243,108 @@ class DictionarySearchViewModelTest {
     }
 
     @Test
+    fun resetSearchRejectsLateLookupResultsAndAllowsAnotherSearch() = runTest {
+        val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("猫")))
+        val viewModel = DictionarySearchViewModel(
+            repository = repository,
+            history = history(),
+            coroutineScope = backgroundScope,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        runCurrent()
+        val pending = CompletableDeferred<Unit>()
+        repository.beforeEnsureReady = { pending.await() }
+        viewModel.applyExternalLookup("猫")
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isSearching)
+
+        viewModel.resetSearch()
+        val cleared = viewModel.uiState.value
+        pending.complete(Unit)
+        runCurrent()
+
+        assertEquals(cleared, viewModel.uiState.value)
+        repository.beforeEnsureReady = {}
+        repository.lookupResults = listOf(lookupResult("犬"))
+        viewModel.applyExternalLookup("犬")
+        runCurrent()
+        assertEquals("犬", viewModel.uiState.value.results.single().matched)
+    }
+
+    @Test
+    fun resetSearchRejectsLateLookupFailure() = runTest {
+        val repository = FakeDictionarySearchRepository()
+        val viewModel = DictionarySearchViewModel(
+            repository = repository,
+            history = history(),
+            coroutineScope = backgroundScope,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        runCurrent()
+        val pending = CompletableDeferred<Unit>()
+        repository.beforeEnsureReady = { pending.await() }
+        viewModel.applyExternalLookup("猫")
+        runCurrent()
+
+        viewModel.resetSearch()
+        val cleared = viewModel.uiState.value
+        repository.error = IllegalStateException("old lookup failed")
+        pending.complete(Unit)
+        runCurrent()
+
+        assertEquals(cleared, viewModel.uiState.value)
+    }
+
+    @Test
+    fun resetBeforeLookupStartsDoesNotRestoreSearchingState() = runTest {
+        val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("猫")))
+        val viewModel = DictionarySearchViewModel(repository, history(backgroundScope), backgroundScope, StandardTestDispatcher(testScheduler))
+        runCurrent()
+
+        viewModel.applyExternalLookup("猫")
+        viewModel.resetSearch()
+        val cleared = viewModel.uiState.value
+        runCurrent()
+
+        assertEquals(cleared, viewModel.uiState.value)
+        assertTrue(repository.lookupCalls.isEmpty())
+    }
+
+    @Test
+    fun externalLookupPreservesQueryAndRunsTrimmedSearch() {
+        val repository = FakeDictionarySearchRepository(
+            lookupResults = listOf(lookupResult("猫")),
+        )
+        val viewModel = viewModel(repository)
+
+        viewModel.applyExternalLookup(" 猫 ")
+
+        val state = viewModel.uiState.value
+        assertEquals(" 猫 ", state.query)
+        assertEquals("猫", state.lastQuery)
+        assertEquals(listOf("猫:16:16"), repository.lookupCalls)
+    }
+
+    @Test
+    fun blankExternalLookupResetsExistingSearchWithoutCallingLookup() {
+        val repository = FakeDictionarySearchRepository(
+            lookupResults = listOf(lookupResult("猫")),
+        )
+        val viewModel = viewModel(repository)
+        viewModel.updateQuery("猫")
+        viewModel.runLookup()
+
+        viewModel.applyExternalLookup("   ")
+
+        val state = viewModel.uiState.value
+        assertEquals("", state.query)
+        assertEquals("", state.lastQuery)
+        assertFalse(state.hasSearched)
+        assertEquals(emptyList<LookupResult>(), state.results)
+        assertEquals(listOf("猫:16:16"), repository.lookupCalls)
+    }
+
+    @Test
     fun effectiveProfileChangeClearsRenderedResultsAndStylesWithoutClearingQuery() {
         val repository = FakeDictionarySearchRepository(
             lookupResults = listOf(lookupResult("猫")),
@@ -142,7 +374,7 @@ class DictionarySearchViewModelTest {
         assertEquals(0, state.forwardCount)
         assertEquals(0, state.backSignal)
         assertEquals(0, state.forwardSignal)
-        assertEquals(3, repository.rebuildCount)
+        assertEquals(3, repository.ensureReadyCount)
         assertEquals(listOf("猫:16:16"), repository.lookupCalls)
     }
 
@@ -207,7 +439,7 @@ class DictionarySearchViewModelTest {
         assertEquals(emptyList<LookupPopupItem>(), state.popups)
         assertTrue(state.hasSearched)
         assertFalse(state.isSearching)
-        assertEquals(UiText.Literal("native lookup failed"), state.errorMessage)
+        assertEquals(UiText.Joined(listOf(UiText.Resource(R.string.dictionary_lookup_failed), UiText.Literal("native lookup failed"))), state.errorMessage)
     }
 
     @Test
@@ -274,9 +506,118 @@ class DictionarySearchViewModelTest {
         assertEquals(emptyList<LookupPopupItem>(), viewModel.uiState.value.popups)
     }
 
+    @Test
+    fun historyRecordsOnlyOriginalSubmissionsIncludingFailures() = runTest {
+        val history = history(backgroundScope)
+        val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("猫")))
+        val viewModel = DictionarySearchViewModel(repository, history, backgroundScope, StandardTestDispatcher(testScheduler))
+        viewModel.updateQuery(" 前猫、 後。\n次行 ")
+        runCurrent()
+        assertTrue(history.state.value.entries.isEmpty())
+        viewModel.runLookup()
+        runCurrent()
+        viewModel.lookupRootRedirect("後。\n次行")
+        viewModel.lookupRedirect("猫")
+        viewModel.openRootPopup(selection("猫"), LookupPopupOptions(isVertical = false))
+        viewModel.navigateBack()
+        viewModel.navigateForward()
+        viewModel.restoreRootSourceHistory(1)
+        viewModel.onEffectiveProfileChanged("first")
+        viewModel.onEffectiveProfileChanged("second")
+        viewModel.resetSearch()
+        runCurrent()
+        assertEquals(listOf("前猫、 後。\n次行"), history.state.value.entries)
+        repository.lookupResults = emptyList()
+        viewModel.applyExternalLookup("missing")
+        runCurrent()
+        repository.error = IllegalStateException("failed query")
+        viewModel.applyExternalLookup("failed")
+        runCurrent()
+        viewModel.applyExternalLookup(" ")
+        runCurrent()
+        assertEquals(listOf("failed", "missing", "前猫、 後。\n次行"), history.state.value.entries)
+    }
+
+    @Test
+    fun clearingOnlyInputKeepsResultsNavigationAndHistoryHidden() {
+        val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("猫")))
+        val viewModel = viewModel(repository)
+        viewModel.applyExternalLookup("猫のいる文章。")
+        viewModel.setPopups(listOf(popup("child")))
+        viewModel.recordLookupRedirected(1)
+        val before = viewModel.uiState.value
+        viewModel.updateQuery("")
+        assertEquals(before.copy(query = ""), viewModel.uiState.value)
+        assertFalse(viewModel.uiState.value.showLookupHistory)
+        assertEquals(listOf("猫のいる文章。"), viewModel.historyState.value.entries)
+    }
+
+    @Test
+    fun historyReplayQueriesFullTextAndResetKeepsPersistentHistory() = runTest {
+        val history = history(backgroundScope)
+        val repository = FakeDictionarySearchRepository()
+        val viewModel = DictionarySearchViewModel(repository, history, backgroundScope, StandardTestDispatcher(testScheduler))
+        history.record("full sentence。\nnext line")
+        history.record("later")
+        runCurrent()
+        viewModel.applyExternalLookup("full sentence。\nnext line")
+        runCurrent()
+        assertEquals("full sentence。\nnext line", viewModel.uiState.value.query)
+        assertEquals(listOf("full sentence。\nnext line:16:16"), repository.lookupCalls)
+        assertEquals(listOf("full sentence。\nnext line", "later"), history.state.value.entries)
+        viewModel.resetSearch()
+        assertTrue(viewModel.uiState.value.showLookupHistory)
+        assertEquals(2, history.state.value.entries.size)
+    }
+
+    @Test
+    fun historyIsVisibleOnlyWithoutInputOrLookupContent() {
+        val empty = DictionarySearchUiState()
+        assertTrue(empty.showLookupHistory)
+        assertTrue(empty.copy(query = " ").showLookupHistory)
+        listOf(
+            empty.copy(query = "typing"),
+            empty.copy(lastQuery = "no match", hasSearched = true),
+            empty.copy(isSearching = true),
+            empty.copy(errorMessage = UiText.Literal("error")),
+            empty.copy(results = listOf(lookupResult("猫"))),
+            empty.copy(popups = listOf(popup("child"))),
+        ).forEach { assertFalse(it.showLookupHistory) }
+    }
+
+    @Test
+    fun unmatchedSubmissionKeepsClickableSourceAndStylesThenLooksUpLaterWord() {
+        val styles = mapOf("JMdict" to ".entry { color: red; }")
+        val repository = FakeDictionarySearchRepository(dictionaryStyles = styles)
+        val viewModel = viewModel(repository)
+        viewModel.applyExternalLookup("──今、猫がいる。")
+        assertFalse(viewModel.uiState.value.hasResults)
+        assertTrue(viewModel.uiState.value.hasLookupContent)
+        assertEquals(styles, viewModel.uiState.value.dictionaryStyles)
+        viewModel.updateQuery("")
+        assertTrue(viewModel.uiState.value.hasLookupContent)
+        assertFalse(viewModel.uiState.value.showLookupHistory)
+        repository.lookupResults = listOf(lookupResult("猫"))
+        viewModel.lookupRootRedirect("猫がいる。")
+        assertEquals("猫", viewModel.uiState.value.results.single().matched)
+        assertEquals("──今、猫がいる。", viewModel.uiState.value.lastQuery)
+        assertEquals(4, viewModel.rootMiningContext().sentenceOffset)
+        assertEquals(styles, viewModel.uiState.value.dictionaryStyles)
+        assertEquals(listOf("──今、猫がいる。"), viewModel.historyState.value.entries)
+        viewModel.resetSearch()
+        assertFalse(viewModel.uiState.value.hasLookupContent)
+        repository.error = IllegalStateException("query failed")
+        viewModel.applyExternalLookup("failed")
+        assertFalse(viewModel.uiState.value.hasLookupContent)
+    }
+
+    private fun history(scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined)) =
+        DictionaryLookupHistoryRepository(HistoryMemoryStore(), scope, Dispatchers.Unconfined)
+
     private fun viewModel(repository: FakeDictionarySearchRepository): DictionarySearchViewModel =
         DictionarySearchViewModel(
             repository = repository,
+            history = history(),
             coroutineScope = CoroutineScope(Dispatchers.Unconfined),
             ioDispatcher = Dispatchers.Unconfined,
         )
@@ -322,23 +663,27 @@ private class FakeDictionarySearchRepository(
     private val dictionaryStyles: Map<String, String> = emptyMap(),
     dictionarySettings: DictionarySettings = DictionarySettings(),
     audioSettings: AudioSettings = AudioSettings(),
-    private val error: Throwable? = null,
+    var error: Throwable? = null,
 ) : DictionarySearchRepository {
     val dictionarySettingsFlow = MutableStateFlow(dictionarySettings)
     val audioSettingsFlow = MutableStateFlow(audioSettings)
     val lookupCalls = mutableListOf<String>()
-    var rebuildCount = 0
+    val lookupOptions = mutableListOf<de.manhhao.hoshi.LookupOptions>()
+    var ensureReadyCount = 0
+    var beforeEnsureReady: suspend () -> Unit = {}
     var lookupResults = lookupResults
 
     override val dictionarySettings: StateFlow<DictionarySettings> = dictionarySettingsFlow
     override val audioSettings: StateFlow<AudioSettings> = audioSettingsFlow
 
-    override suspend fun rebuildLookupQuery() {
-        rebuildCount += 1
+    override suspend fun ensureLookupQueryReady() {
+        ensureReadyCount += 1
+        beforeEnsureReady()
     }
 
-    override fun lookup(query: String, maxResults: Int, scanLength: Int): List<LookupResult> {
+    override fun lookup(query: String, maxResults: Int, scanLength: Int, options: de.manhhao.hoshi.LookupOptions): List<LookupResult> {
         lookupCalls += "$query:$maxResults:$scanLength"
+        lookupOptions += options
         error?.let { throw it }
         return lookupResults
     }

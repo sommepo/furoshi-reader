@@ -13,6 +13,34 @@ private val readerAttributeRegex = Regex(
 private val readerOpeningTagRegex = Regex("""<[A-Za-z][^>]*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 private val readerBodyOpeningTagRegex = Regex("""<body\b[^>]*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 private val readerGalleryExtensions = setOf("jpg", "jpeg", "png")
+private const val CURRENT_READER_FACTS_VERSION = 3
+
+internal fun EpubBook.buildTocChapterStarts(): List<Int> =
+    buildSet {
+        add(0)
+        fun visit(item: EpubTocItem) {
+            item.href?.let(::tocCharacterStart)?.let { start ->
+                if (start in 0 until bookInfo.characterCount) add(start)
+            }
+            item.children.forEach(::visit)
+        }
+        toc.forEach(::visit)
+    }.sorted()
+
+internal fun EpubBook.tocCharacterStart(href: String): Int? {
+    val chapter = chapters[tocHrefIndex.chapterIndex(href) ?: return null]
+    val info = bookInfo.chapterInfo[chapter.href] ?: return null
+    val fragment = href.substringAfter('#', "").ifBlank { null }
+    val offset = fragment?.let { info.fragmentOffsets?.get(it) } ?: 0
+    return (info.currentTotal + offset).coerceIn(info.currentTotal, info.currentTotal + info.chapterCount)
+}
+
+internal fun String.readerHrefBase(): String =
+    trim()
+        .replace('\\', '/')
+        .removePrefix("/")
+        .substringBefore('#')
+        .substringBefore('?')
 
 internal fun buildBookInfo(
     chapters: List<EpubChapter>,
@@ -47,6 +75,7 @@ internal fun buildBookInfo(
         characterCount = total,
         chapterInfo = chapterInfo,
         images = images.toList(),
+        readerFactsVersion = CURRENT_READER_FACTS_VERSION,
     )
 }
 
@@ -54,7 +83,11 @@ internal fun BookInfo.matchesReaderFacts(
     chapters: List<EpubChapter>,
     toc: List<EpubTocItem>,
 ): Boolean {
-    if (!matchesChapterShells(chapters) || images == null) return false
+    if (
+        readerFactsVersion != CURRENT_READER_FACTS_VERSION ||
+        !matchesChapterShells(chapters) ||
+        images == null
+    ) return false
     val tocFragments = toc.readerTocFragmentsByChapter()
     return tocFragments.all { (href, fragments) ->
         val info = chapterInfo[href] ?: return@all true
@@ -99,7 +132,12 @@ private fun String.readerGalleryImagePaths(
     val chapterParent = canonicalRoot.resolve(chapterHref).canonicalFile.parentFile ?: canonicalRoot
     return readerImageTagRegex.findAll(this).mapNotNull { match ->
         val attributes = match.value.readerAttributes()
-        if (attributes["class"].orEmpty().split(Regex("""\s+""")).any { it.equals("gaiji", ignoreCase = true) }) {
+        if (
+            attributes["class"]
+                .orEmpty()
+                .split(Regex("""\s+"""))
+                .any { it.contains("gaiji", ignoreCase = true) }
+        ) {
             return@mapNotNull null
         }
         val source = attributes["src"] ?: attributes["xlink:href"] ?: return@mapNotNull null

@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.anki
 
+import moe.antimony.hoshi.ui.theme.hoshiSurfaces
+import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -22,10 +24,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.foundation.text.TextAutoSize
+import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
+import moe.antimony.hoshi.ui.HoshiButton as Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
+import moe.antimony.hoshi.ui.HoshiDropdownMenu as DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,13 +39,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -53,21 +59,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Diamond
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import moe.antimony.hoshi.LocalHoshiUiDependencies
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.dictionary.DictionaryType
+import moe.antimony.hoshi.dictionary.DictionaryCategory
+import moe.antimony.hoshi.features.dictionary.DictionaryViewModel
+import moe.antimony.hoshi.features.dictionary.DictionaryUiState
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
+import moe.antimony.hoshi.features.settings.combineSettingsLoadStates
+import moe.antimony.hoshi.features.settings.SettingsLoadState
+import moe.antimony.hoshi.features.settings.map
 import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.hoshiOutlinedTextFieldColors
 import moe.antimony.hoshi.ui.hoshiSingleLineTextFieldLineLimits
@@ -84,39 +100,48 @@ fun AnkiView(
     val viewModel: AnkiViewModel = hiltViewModel()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val nextFormatName = stringResource(R.string.anki_format_default_name, uiState.settings.cardFormats.size + 1)
-    var confirmFetch by remember { mutableStateOf(false) }
-    var pendingDelete by remember { mutableStateOf<AnkiFormatDeleteRequest?>(null) }
+    var confirmFetch by remember(uiState.profileId, uiState.settings.connectionIdentity) { mutableStateOf(false) }
+    var pendingDelete by remember(uiState.profileId) { mutableStateOf<AnkiFormatDeleteRequest?>(null) }
+    var pendingPermission by remember { mutableStateOf<AnkiFetchRequest?>(null) }
+    LifecycleResumeEffect(uiState.settings.ankiDroidClient) {
+        viewModel.isAnkiDroidAvailable()
+        onPauseOrDispose { }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
-            viewModel.fetchConfiguration()
-        } else {
-            viewModel.showFetchPermissionDenied()
-        }
+        val request = pendingPermission
+        pendingPermission = null
+        if (request != null) viewModel.onFetchPermissionResult(request, granted)
     }
     val fetchAnki = {
-        when (
+        val request = viewModel.createFetchRequest()
+        if (request != null && pendingPermission == null) when (
             ankiFetchAction(
                 backendKind = uiState.settings.backendKind,
                 isAnkiDroidAvailable = viewModel.isAnkiDroidAvailable(),
                 permissionGranted = ContextCompat.checkSelfPermission(
                     context,
-                    AnkiDroidReadWritePermission,
+                    request.identity.client.readWritePermission,
                 ) == PackageManager.PERMISSION_GRANTED,
             )
         ) {
-            AnkiFetchAction.FetchConfiguration -> viewModel.fetchConfiguration()
-            AnkiFetchAction.RequestPermission -> permissionLauncher.launch(AnkiDroidReadWritePermission)
+            AnkiFetchAction.FetchConfiguration -> viewModel.fetchConfiguration(request)
+            AnkiFetchAction.RequestPermission -> {
+                pendingPermission = request
+                permissionLauncher.launch(request.identity.client.readWritePermission)
+            }
             AnkiFetchAction.ShowApiUnavailable -> viewModel.showFetchApiUnavailable()
         }
     }
 
     SettingsDetailScaffold(
+        state = uiState.settingsPageState,
+        onRetry = viewModel::retrySettings,
         title = stringResource(R.string.settings_anki),
         onClose = onClose,
         modifier = modifier,
-    ) { innerPadding ->
+    ) { innerPadding, uiState ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -126,15 +151,21 @@ fun AnkiView(
             item {
                 AnkiCard {
                     ListItem(
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
-                        headlineContent = { Text(if (uiState.settings.backendKind == AnkiBackendKind.AnkiConnect) "AnkiConnect" else "AnkiDroid") },
+                        colors = ListItemDefaults.colors(containerColor = hoshiSurfaces.group),
+                        headlineContent = {
+                            if (uiState.settings.backendKind == AnkiBackendKind.AnkiDroid) {
+                                AnkiClientSelector(uiState.settings.ankiDroidClient, viewModel::updateAnkiDroidClient)
+                            } else {
+                                Text("AnkiConnect")
+                            }
+                        },
                         supportingContent = {
                             Column {
                                 Text(
                                     uiState.errorMessage?.asString() ?: if (uiState.settings.backendKind == AnkiBackendKind.AnkiConnect) {
                                         stringResource(R.string.anki_fetch_decks_ankiconnect)
                                     } else {
-                                        stringResource(R.string.anki_fetch_decks_ankidroid)
+                                        stringResource(R.string.anki_fetch_decks_ankidroid, uiState.settings.ankiDroidClient.displayName)
                                     },
                                 )
                                 if (uiState.errorAction == AnkiErrorAction.OpenPermissionSettings) {
@@ -151,7 +182,7 @@ fun AnkiView(
                             }
                         },
                         trailingContent = {
-                            TextButton(onClick = { confirmFetch = true }, enabled = !uiState.isFetching) {
+                            TextButton(onClick = { confirmFetch = true }, enabled = !uiState.isFetching && pendingPermission == null) {
                                 Text(
                                     if (uiState.isFetching) {
                                         stringResource(R.string.anki_fetching)
@@ -169,7 +200,7 @@ fun AnkiView(
                     uiState.settings.cardFormats.forEachIndexed { index, format ->
                         ListItem(
                             modifier = Modifier.clickable { onOpenFormat(format.id) },
-                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+                            colors = ListItemDefaults.colors(containerColor = hoshiSurfaces.group),
                             leadingContent = { AnkiFormatIconView(format.icon) },
                             headlineContent = { Text(format.name) },
                             supportingContent = {
@@ -200,7 +231,7 @@ fun AnkiView(
                             modifier = Modifier.clickable {
                                 viewModel.addCardFormat(nextFormatName)
                             },
-                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+                            colors = ListItemDefaults.colors(containerColor = hoshiSurfaces.group),
                             leadingContent = { Icon(Icons.Default.Add, contentDescription = null) },
                             headlineContent = { Text(stringResource(R.string.anki_add_format)) },
                         )
@@ -214,6 +245,14 @@ fun AnkiView(
                         checked = uiState.settings.allowDupes,
                         onCheckedChange = viewModel::updateAllowDupes,
                     )
+                    if (uiState.settings.allowDupes) {
+                        AnkiDivider()
+                        AnkiSwitchRow(
+                            label = stringResource(R.string.anki_prevent_accidental_duplicates),
+                            checked = uiState.settings.preventAccidentalDuplicates,
+                            onCheckedChange = viewModel::updatePreventAccidentalDuplicates,
+                        )
+                    }
                     AnkiDivider()
                     AnkiSwitchRow(
                         label = stringResource(R.string.anki_disable_show_notes),
@@ -240,15 +279,15 @@ fun AnkiView(
                     AnkiDivider()
                     ListItem(
                         modifier = Modifier.clickable(onClick = onOpenAdvanced),
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+                        colors = ListItemDefaults.colors(containerColor = hoshiSurfaces.group),
                         headlineContent = { Text(stringResource(R.string.settings_advanced)) },
                         trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
                     )
                     if (uiState.settings.backendKind == AnkiBackendKind.AnkiDroid) {
                         AnkiDivider()
                         AnkiSwitchRow(
-                            label = stringResource(R.string.anki_droid_force_sync),
-                            supportingText = stringResource(R.string.anki_droid_force_sync_description),
+                            label = stringResource(R.string.anki_droid_force_sync, uiState.settings.ankiDroidClient.displayName),
+                            supportingText = stringResource(R.string.anki_droid_force_sync_description, uiState.settings.ankiDroidClient.displayName),
                             checked = uiState.settings.ankiDroidForceSync,
                             onCheckedChange = viewModel::updateAnkiDroidForceSync,
                         )
@@ -300,23 +339,25 @@ fun AnkiCardFormatView(
     onDuplicated: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val appContainer = LocalHoshiUiDependencies.current
     val viewModel: AnkiViewModel = hiltViewModel()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val dictionaryViewModel: DictionaryViewModel = hiltViewModel()
+    val dictionaryUiState by dictionaryViewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(dictionaryViewModel) { dictionaryViewModel.reload() }
     val format = uiState.settings.cardFormats.firstOrNull { it.id == formatId }
     val duplicateName = stringResource(R.string.anki_format_default_name, uiState.settings.cardFormats.size + 1)
-    val handlebarOptions by produceState(
-        initialValue = AnkiHandlebarOptions.forTermDictionaries(emptyList(), uiState.settings.showAllHandlebars),
-        key1 = appContainer.dictionaryRepository,
-        key2 = uiState.settings.showAllHandlebars,
-    ) {
-        value = AnkiHandlebarOptions.forTermDictionaries(
-            appContainer.dictionaryRepository.loadDictionaries(DictionaryType.Term).map { it.index.title },
+    SettingsDetailScaffold(
+        state = ankiDictionarySettingsState(uiState, dictionaryUiState),
+        title = format?.name ?: stringResource(R.string.anki_format),
+        onClose = onClose,
+        modifier = modifier,
+        onRetry = { viewModel.retrySettings(); dictionaryViewModel.retrySettings() },
+    ) { padding, (uiState, dictionaryState) ->
+        val format = uiState.settings.cardFormats.firstOrNull { it.id == formatId } ?: return@SettingsDetailScaffold
+        val handlebarOptions = AnkiHandlebarOptions.forTermDictionaries(
+            dictionaryState.dictionaries[DictionaryType.Term].orEmpty().map { it.index.title },
             uiState.settings.showAllHandlebars,
         )
-    }
-    SettingsDetailScaffold(title = format?.name ?: stringResource(R.string.anki_format), onClose = onClose, modifier = modifier) { padding ->
-        if (format == null) return@SettingsDetailScaffold
         val noteType = uiState.availableNoteTypes.firstOrNull { it.id == format.selectedNoteTypeId || it.name == format.selectedNoteTypeName }
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
             item {
@@ -342,7 +383,7 @@ fun AnkiCardFormatView(
                 AnkiCard {
                     AnkiTextValueRow(stringResource(R.string.anki_format_name), format.name, { viewModel.updateFormatName(formatId, it) }, stringResource(R.string.anki_format_name))
                     ListItem(
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+                        colors = ListItemDefaults.colors(containerColor = hoshiSurfaces.group),
                         headlineContent = { Text(stringResource(R.string.anki_format_icon)) },
                         supportingContent = { AnkiFormatIconView(format.icon) },
                         trailingContent = {
@@ -373,25 +414,133 @@ fun AnkiCardFormatView(
 fun AnkiAdvancedView(onClose: () -> Unit, modifier: Modifier = Modifier) {
     val viewModel: AnkiViewModel = hiltViewModel()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    SettingsDetailScaffold(title = stringResource(R.string.settings_advanced), onClose = onClose, modifier = modifier) { padding ->
+    val dictionaryViewModel: DictionaryViewModel = hiltViewModel()
+    val dictionaryUiState by dictionaryViewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        dictionaryViewModel.reload()
+    }
+    val sections = ankiAdvancedSections()
+    SettingsDetailScaffold(
+        state = ankiDictionarySettingsState(uiState, dictionaryUiState),
+        title = stringResource(R.string.settings_advanced),
+        onClose = onClose,
+        modifier = modifier,
+        onRetry = { viewModel.retrySettings(); dictionaryViewModel.retrySettings() },
+    ) { padding, (uiState, dictionaryState) ->
+        val termDictionaries = dictionaryState.dictionaries[DictionaryType.Term].orEmpty()
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
-            item { AnkiCard {
-                AnkiSwitchRow(stringResource(R.string.anki_embed_media), checked = uiState.settings.embedMedia, onCheckedChange = viewModel::updateEmbedMedia)
-                AnkiDivider()
-                AnkiDropdownRow(
-                    stringResource(R.string.anki_selected_glossary_fallback),
-                    uiState.settings.selectedGlossaryFallback.ifBlank { stringResource(R.string.none) },
-                    true,
-                    listOf("", "{glossary-first}"),
-                    { if (it.isBlank()) stringResource(R.string.none) else it },
-                    viewModel::updateSelectedGlossaryFallback,
-                )
-                AnkiDivider()
-                AnkiSwitchRow(stringResource(R.string.anki_show_all_handlebars), checked = uiState.settings.showAllHandlebars, onCheckedChange = viewModel::updateShowAllHandlebars)
-            } }
+            sections.forEach { section ->
+                when (section) {
+                    is AnkiAdvancedSection.General -> item {
+                        AnkiCard {
+                            AnkiSwitchRow(
+                                stringResource(R.string.anki_show_all_handlebars),
+                                checked = uiState.settings.showAllHandlebars,
+                                onCheckedChange = viewModel::updateShowAllHandlebars,
+                            )
+                        }
+                    }
+                    is AnkiAdvancedSection.SelectedGlossaryFallback -> item {
+                        AnkiCard {
+                            AnkiSelectedGlossaryFallbackRow(
+                                value = uiState.settings.selectedGlossaryFallback,
+                                options = section.options,
+                                onValueChange = viewModel::updateSelectedGlossaryFallback,
+                            )
+                        }
+                    }
+                    AnkiAdvancedSection.DictionaryCategories -> {
+                        item {
+                            Text(
+                                text = stringResource(R.string.anki_categorize_dictionaries),
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                            )
+                        }
+                        if (termDictionaries.isNotEmpty()) {
+                            item {
+                                AnkiCard {
+                                    termDictionaries.forEachIndexed { dictionaryIndex, dictionary ->
+                                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                            Text(dictionary.index.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            SingleChoiceSegmentedButtonRow(
+                                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                            ) {
+                                                DictionaryCategory.entries.forEachIndexed { index, category ->
+                                                    SegmentedButton(
+                                                        selected = dictionary.category == category,
+                                                        onClick = { dictionaryViewModel.setDictionaryCategory(dictionary, category) },
+                                                        shape = SegmentedButtonDefaults.itemShape(index, DictionaryCategory.entries.size),
+                                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                                        icon = {},
+                                                    ) {
+                                                        Text(
+                                                            text = stringResource(category.labelRes),
+                                                            autoSize = TextAutoSize.StepBased(
+                                                                minFontSize = 10.sp,
+                                                                maxFontSize = 14.sp,
+                                                                stepSize = 0.5.sp,
+                                                            ),
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (dictionaryIndex != termDictionaries.lastIndex) {
+                                            AnkiDivider()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
+
+internal fun ankiDictionarySettingsState(
+    anki: AnkiUiState,
+    dictionary: DictionaryUiState,
+): SettingsLoadState<Pair<AnkiUiState, DictionaryUiState>> = when (val state = anki.settingsPageState) {
+    is SettingsLoadState.Failed -> state
+    else -> if (anki.profileId != dictionary.profileId) {
+        SettingsLoadState.Loading
+    } else {
+        combineSettingsLoadStates(state, dictionary.dictionariesLoadState) { _, _ ->
+            anki to dictionary
+        }
+    }
+}
+
+internal sealed interface AnkiAdvancedSection {
+    data object General : AnkiAdvancedSection
+
+    data class SelectedGlossaryFallback(
+        val options: List<String>,
+    ) : AnkiAdvancedSection
+
+    data object DictionaryCategories : AnkiAdvancedSection
+}
+
+internal fun ankiAdvancedSections(): List<AnkiAdvancedSection> =
+    listOf(
+        AnkiAdvancedSection.General,
+        AnkiAdvancedSection.SelectedGlossaryFallback(
+            options = AnkiHandlebarOptions.selectedGlossaryFallbackOptions,
+        ),
+        AnkiAdvancedSection.DictionaryCategories,
+    )
+
+private val DictionaryCategory.labelRes: Int
+    get() = when (this) {
+        DictionaryCategory.None -> R.string.dictionary_category_none
+        DictionaryCategory.Monolingual -> R.string.dictionary_category_monolingual
+        DictionaryCategory.Bilingual -> R.string.dictionary_category_bilingual
+        DictionaryCategory.Exclude -> R.string.dictionary_category_exclude
+    }
 
 @Composable
 private fun AnkiFormatIconView(icon: AnkiFormatIcon) {
@@ -474,6 +623,42 @@ internal fun ankiPermissionSettingsIntent(packageName: String): Intent =
 internal fun ankiPermissionSettingsUri(packageName: String): String = "package:$packageName"
 
 @Composable
+internal fun AnkiClientSelector(client: AnkiDroidClient, onSelect: (AnkiDroidClient) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .clickable { expanded = true }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(client.displayName)
+            Icon(
+                Icons.Default.ArrowDropDown,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            AnkiDroidClient.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.displayName) },
+                    trailingIcon = {
+                        if (option == client) Icon(Icons.Default.Check, contentDescription = null)
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AnkiDeckRow(
     uiState: AnkiUiState,
     onSelect: (AnkiDeck) -> Unit,
@@ -529,7 +714,7 @@ private fun <T> AnkiDropdownRow(
 ) {
     var expanded by remember { mutableStateOf(false) }
     ListItem(
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = ListItemDefaults.colors(containerColor = hoshiSurfaces.group),
         headlineContent = { Text(label) },
         supportingContent = { Text(value) },
         trailingContent = {
@@ -559,7 +744,7 @@ private fun AnkiSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     ListItem(
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = ListItemDefaults.colors(containerColor = hoshiSurfaces.group),
         headlineContent = { Text(label) },
         supportingContent = supportingText?.let { text -> { Text(text) } },
         trailingContent = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
@@ -599,11 +784,46 @@ private fun AnkiFieldMappingRow(
 }
 
 @Composable
+private fun AnkiSelectedGlossaryFallbackRow(
+    value: String,
+    options: List<String>,
+    onValueChange: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    AnkiTextValueRow(
+        label = stringResource(R.string.anki_selected_glossary_fallback),
+        value = value,
+        onValueChange = onValueChange,
+        dialogLabel = stringResource(R.string.anki_handlebar),
+        showDivider = false,
+        trailingContent = {
+            Box {
+                IconButton(onClick = { expanded = true }) {
+                    Icon(Icons.Default.UnfoldMore, contentDescription = null)
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    options.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.ifBlank { stringResource(R.string.none) }) },
+                            onClick = {
+                                expanded = false
+                                onValueChange(option)
+                            },
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
 private fun AnkiTextValueRow(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
     dialogLabel: String,
+    showDivider: Boolean = true,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     var editing by remember { mutableStateOf(false) }
@@ -634,7 +854,9 @@ private fun AnkiTextValueRow(
         }
         trailingContent?.invoke()
     }
-    AnkiDivider()
+    if (showDivider) {
+        AnkiDivider()
+    }
     if (editing) {
         AnkiTextValueDialog(
             title = label,
@@ -699,8 +921,8 @@ private fun AnkiCard(content: @Composable () -> Unit) {
             .fillMaxWidth()
             .padding(bottom = 12.dp),
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = hoshiSurfaces.group,
+        border = hoshiContainerBorder(),
         tonalElevation = 0.dp,
     ) {
         Column(content = { content() })
@@ -716,6 +938,15 @@ private fun AnkiDivider() {
 }
 
 internal object AnkiHandlebarOptions {
+    val selectedGlossaryFallbackOptions = listOf(
+        "",
+        "{glossary-first}",
+        "{monolingual-definition}",
+        "{bilingual-definition}",
+        "{monolingual-definition-fallback}",
+        "{bilingual-definition-fallback}",
+    )
+
     private val CoreOptions = listOf(
         "-",
         "{expression}",
@@ -736,6 +967,7 @@ internal object AnkiHandlebarOptions {
         "{document-title}",
         "{book-cover}",
         "{sasayaki-audio}",
+        "{sentence-audio}",
     )
 
     private val AdvancedOptions = listOf(
@@ -743,6 +975,18 @@ internal object AnkiHandlebarOptions {
         "{glossary-no-dictionary}",
         "{glossary-first-brief}",
         "{glossary-first-no-dictionary}",
+        "{monolingual-definition}",
+        "{monolingual-definition-brief}",
+        "{monolingual-definition-no-dictionary}",
+        "{bilingual-definition}",
+        "{bilingual-definition-brief}",
+        "{bilingual-definition-no-dictionary}",
+        "{monolingual-definition-fallback}",
+        "{monolingual-definition-fallback-brief}",
+        "{monolingual-definition-fallback-no-dictionary}",
+        "{bilingual-definition-fallback}",
+        "{bilingual-definition-fallback-brief}",
+        "{bilingual-definition-fallback-no-dictionary}",
         "{selected-glossary-brief}",
         "{selected-glossary-no-dictionary}",
         "{cloze-prefix}",
@@ -760,5 +1004,3 @@ internal object AnkiHandlebarOptions {
                 } else emptyList()
             }
 }
-
-private const val AnkiDroidReadWritePermission = "com.ichi2.anki.permission.READ_WRITE_DATABASE"

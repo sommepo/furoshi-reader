@@ -8,6 +8,7 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.NavKey
@@ -43,16 +45,27 @@ import moe.antimony.hoshi.features.bookshelf.MainTab
 import moe.antimony.hoshi.features.bookshelf.SettingsDestination
 import moe.antimony.hoshi.features.bookshelf.SettingsTab
 import moe.antimony.hoshi.features.diagnostics.DiagnosticsView
+import moe.antimony.hoshi.features.diagnostics.DiagnosticsRecordKind
+import moe.antimony.hoshi.features.dictionary.DictionarySearchSession
+import moe.antimony.hoshi.features.dictionary.rememberDictionarySearchSession
 import moe.antimony.hoshi.features.dictionary.DictionarySearchView
 import moe.antimony.hoshi.features.dictionary.DictionaryView
+import moe.antimony.hoshi.features.dictionary.PendingDictionaryLookupRequest
+import moe.antimony.hoshi.features.display.DisplaySettingsScreen
 import moe.antimony.hoshi.features.reader.ReaderAppearanceScreen
 import moe.antimony.hoshi.features.reader.ReaderBehaviorScreen
 import moe.antimony.hoshi.features.reader.ReaderFontManager
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.profiles.ProfilesView
+import moe.antimony.hoshi.features.settings.SettingsLoadState
+import moe.antimony.hoshi.features.settings.rememberSettingsLoader
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.features.settings.AdvancedSettingsView
 import moe.antimony.hoshi.features.statistics.StatisticsView
+import moe.antimony.hoshi.features.statistics.StatisticsSettingsView
+import moe.antimony.hoshi.features.statistics.StatisticsBookView
+import moe.antimony.hoshi.features.update.AboutAcknowledgementsScreen
+import moe.antimony.hoshi.features.update.AboutDependenciesScreen
 import moe.antimony.hoshi.features.update.AboutScreen
 import kotlinx.coroutines.launch
 
@@ -73,13 +86,18 @@ fun AppShell(
     onPendingImportConsumed: () -> Unit = {},
     pendingSasayakiReaderBookId: String? = null,
     onPendingSasayakiReaderConsumed: () -> Unit = {},
+    pendingDictionaryLookupRequest: PendingDictionaryLookupRequest? = null,
+    onPendingDictionaryLookupConsumed: () -> Unit = {},
     readerSettings: ReaderSettings,
-    onReaderSettingsChange: (ReaderSettings) -> Unit,
+    readerSettingsLoadState: SettingsLoadState<ReaderSettings>,
+    onRetryReaderSettings: () -> Unit,
+    onReaderSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onReaderKeyEventHandlerChange: (((KeyEvent) -> Boolean)?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val appContainer = LocalHoshiUiDependencies.current
+    val profileState by appContainer.profileRepository.state.collectAsStateWithLifecycle()
     val dictionarySettingsRepository = appContainer.dictionarySettingsRepository
     val launchRouteStateHolder = remember { AppLaunchRouteStateHolder() }
     val pendingImportRouteCoordinator = remember { PendingImportRouteCoordinator() }
@@ -89,6 +107,7 @@ fun AppShell(
     val grammarBackStack = rememberNavBackStack(AppRoute.GrammarRoute)
     var grammarCardRequest by rememberSaveable { mutableStateOf<String?>(null) }
     val dictionaryBackStack = rememberNavBackStack(AppRoute.DictionaryRoute)
+    val dictionarySession = rememberDictionarySearchSession()
     val statisticsBackStack = rememberNavBackStack(AppRoute.StatisticsRoute)
     val settingsBackStack = rememberNavBackStack(AppRoute.SettingsRoute)
     val bookRepository = appContainer.bookRepository
@@ -100,42 +119,30 @@ fun AppShell(
     val sasayakiSettingsRepository = appContainer.sasayakiSettingsRepository
     val scope = rememberCoroutineScope()
     val currentReaderSettings by rememberUpdatedState(readerSettings)
+    val currentReaderSettingsLoadState by rememberUpdatedState(readerSettingsLoadState)
+    val currentOnRetryReaderSettings by rememberUpdatedState(onRetryReaderSettings)
     val currentOnPendingImportConsumed by rememberUpdatedState(onPendingImportConsumed)
     val currentOnPendingSasayakiReaderConsumed by rememberUpdatedState(onPendingSasayakiReaderConsumed)
+    val currentOnPendingDictionaryLookupConsumed by rememberUpdatedState(onPendingDictionaryLookupConsumed)
     val currentOnReaderSettingsChange by rememberUpdatedState(onReaderSettingsChange)
     val currentOnReaderKeyEventHandlerChange by rememberUpdatedState(onReaderKeyEventHandlerChange)
     val currentPendingImportUri by rememberUpdatedState(pendingImportUri)
     val currentPendingSasayakiReaderBookId by rememberUpdatedState(pendingSasayakiReaderBookId)
+    val currentPendingDictionaryLookupRequest by rememberUpdatedState(pendingDictionaryLookupRequest)
     val readerBookmarkRefreshState = remember { ReaderBookmarkRefreshState() }
     var bookshelfRefreshKey by remember { mutableIntStateOf(0) }
     var dictionaryFocusRequestKey by rememberSaveable { mutableIntStateOf(0) }
-    var sasayakiSettings by remember { mutableStateOf(SasayakiSettings()) }
-    val visibleMainTabs = appShellVisibleMainTabs(readerSettings)
-    val effectiveSelectedTab = coerceAvailableMainTab(
-        requestedTab = selectedTab,
-        visibleTabs = visibleMainTabs,
-    )
+    val sasayakiSettingsLoader = sasayakiSettingsRepository.settings.rememberSettingsLoader()
+    val currentSasayakiSettingsLoader by rememberUpdatedState(sasayakiSettingsLoader)
+    val visibleMainTabs = MainTab.entries
 
-    LaunchedEffect(selectedTab, effectiveSelectedTab) {
-        if (selectedTab != effectiveSelectedTab) {
-            selectedTab = effectiveSelectedTab
-        }
-    }
-
-    LaunchedEffect(sasayakiSettingsRepository) {
-        sasayakiSettingsRepository.settings.collect { settings ->
-            sasayakiSettings = settings
-        }
-    }
-
-    fun updateSasayakiSettings(settings: SasayakiSettings) {
-        sasayakiSettings = settings
+    fun updateSasayakiSettings(update: (SasayakiSettings) -> SasayakiSettings) {
         scope.launch {
-            sasayakiSettingsRepository.update { settings }
+            sasayakiSettingsRepository.update(update)
         }
     }
 
-    fun selectedBackStack(): MutableList<NavKey> = when (effectiveSelectedTab) {
+    fun selectedBackStack(): MutableList<NavKey> = when (selectedTab) {
         MainTab.Books -> booksBackStack
         MainTab.Audiobooks -> audiobooksBackStack
         MainTab.Grammar -> grammarBackStack
@@ -145,23 +152,16 @@ fun AppShell(
     }
 
     fun selectTopLevelRoute(route: AppRoute) {
-        selectedTab = coerceAvailableMainTab(
-            requestedTab = route.toMainTab(),
-            visibleTabs = visibleMainTabs,
-        )
+        selectedTab = route.toMainTab()
     }
 
     fun selectMainTab(tab: MainTab) {
-        val availableTab = coerceAvailableMainTab(
-            requestedTab = tab,
-            visibleTabs = visibleMainTabs,
-        )
         dictionaryFocusRequestKey = nextDictionaryFocusRequestKey(
-            selectedTab = effectiveSelectedTab,
-            requestedTab = availableTab,
+            selectedTab = selectedTab,
+            requestedTab = tab,
             currentKey = dictionaryFocusRequestKey,
         )
-        selectedTab = availableTab
+        selectedTab = tab
     }
 
     fun clearLoadedReaderProfile() {
@@ -173,20 +173,13 @@ fun AppShell(
         audiobooksBackStack.removeReaderRoutes(onReaderRouteRemoved = ::clearLoadedReaderProfile)
     }
 
-    LaunchedEffect(visibleMainTabs) {
-        normalizeStatisticsBackStackForVisibleTabs(
-            visibleTabs = visibleMainTabs,
-            statisticsBackStack = statisticsBackStack,
-            onReaderRouteRemoved = ::clearLoadedReaderProfile,
-        )
-    }
-
     LaunchedEffect(dictionarySettingsRepository) {
         dictionarySettingsRepository.settings.collect { settings ->
             launchRouteStateHolder.defaultRouteAfterSettingsLoad(
                 readerSettings = currentReaderSettings,
                 dictionarySettings = settings,
                 hasPendingImport = currentPendingImportUri != null || currentPendingSasayakiReaderBookId != null,
+                hasPendingDictionaryLookup = currentPendingDictionaryLookupRequest != null,
                 isBooksTabSelected = selectedTab == MainTab.Books,
                 backStack = booksBackStack,
                 recentBookIdProvider = {
@@ -202,7 +195,7 @@ fun AppShell(
                     is AppRoute.ReaderRoute -> {
                         clearReaderRoutesOutsideBooks()
                         selectedTab = MainTab.Books
-                        booksBackStack.openReaderRoute(route.bookId)
+                        booksBackStack.openReaderRoute(route.bookId, route.skipSyncOnOpen)
                     }
                     else -> selectTopLevelRoute(route)
                 }
@@ -240,10 +233,10 @@ fun AppShell(
         settingsBackStack.returnFromAnkiFormatDuplicate()
     }
 
-    fun openReader(bookId: String) {
+    fun openReader(bookId: String, skipSyncOnOpen: Boolean) {
         clearReaderRoutesOutsideBooks()
         selectedTab = MainTab.Books
-        booksBackStack.openReaderRoute(bookId)
+        booksBackStack.openReaderRoute(bookId, skipSyncOnOpen)
     }
 
     fun openAudiobook(request: AudiobookOpenRequest) {
@@ -300,6 +293,12 @@ fun AppShell(
         currentOnPendingSasayakiReaderConsumed()
     }
 
+    LaunchedEffect(pendingDictionaryLookupRequest?.requestId) {
+        if (pendingDictionaryLookupRequest != null) {
+            selectedTab = MainTab.Dictionary
+        }
+    }
+
     val entryProvider: (NavKey) -> NavEntry<NavKey> = { key ->
         val route = key as AppRoute
         NavEntry(route, metadata = appShellNavEntryMetadata(route)) {
@@ -348,6 +347,8 @@ fun AppShell(
                 )
                 AppRoute.DictionaryRoute -> TopLevelRouteContent(
                     selectedTab = MainTab.Dictionary,
+                    dictionarySession = dictionarySession,
+                    isActive = selectedTab == MainTab.Dictionary,
                     pendingImportUri = currentPendingImportUri,
                     onPendingImportConsumed = currentOnPendingImportConsumed,
                     readerSettings = currentReaderSettings,
@@ -359,9 +360,13 @@ fun AppShell(
                     onGrammarCardRequestConsumed = { grammarCardRequest = null },
                     bookshelfRefreshKey = bookshelfRefreshKey,
                     dictionaryFocusRequestKey = dictionaryFocusRequestKey,
+                    pendingDictionaryLookupRequest = currentPendingDictionaryLookupRequest,
+                    onPendingDictionaryLookupConsumed = currentOnPendingDictionaryLookupConsumed,
                 )
                 AppRoute.StatisticsRoute -> TopLevelRouteContent(
                     selectedTab = MainTab.Statistics,
+                    onOpenStatisticsSettings = { statisticsBackStack.add(AppRoute.StatisticsSettingsRoute) },
+                    onOpenBookStatistics = { folder -> statisticsBackStack.add(AppRoute.StatisticsBookRoute(folder)) },
                     pendingImportUri = currentPendingImportUri,
                     onPendingImportConsumed = currentOnPendingImportConsumed,
                     readerSettings = currentReaderSettings,
@@ -400,11 +405,16 @@ fun AppShell(
                         }
                     },
                 )
+                AppRoute.StatisticsSettingsRoute -> StatisticsSettingsView(onClose = ::popRoute)
+                is AppRoute.StatisticsBookRoute -> StatisticsBookView(folder = route.folder, onClose = ::popRoute)
                 is AppRoute.SettingsDetailRoute -> SettingsDetailDestination(
                     route = route,
-                    readerSettings = currentReaderSettings,
+                    effectiveProfileName = profileState.effectiveProfile.name,
+                    readerSettings = currentReaderSettingsLoadState,
+                    onRetryReaderSettings = currentOnRetryReaderSettings,
                     onReaderSettingsChange = currentOnReaderSettingsChange,
-                    sasayakiSettings = sasayakiSettings,
+                    sasayakiSettings = currentSasayakiSettingsLoader.state,
+                    onRetrySasayakiSettings = currentSasayakiSettingsLoader.retry,
                     onSasayakiSettingsChange = ::updateSasayakiSettings,
                     readerFontManager = readerFontManager,
                     onClose = ::popRoute,
@@ -412,6 +422,22 @@ fun AppShell(
                     onSelectedTabChange = ::selectMainTab,
                     onOpenAnkiFormat = ::openAnkiFormat,
                     onOpenAnkiAdvanced = ::openAnkiAdvanced,
+                    onOpenAcknowledgements = { settingsBackStack.add(AppRoute.SettingsDetailRoute(SettingsDetailSection.Acknowledgements)) },
+                    onOpenDependencies = { settingsBackStack.add(AppRoute.SettingsDetailRoute(SettingsDetailSection.Dependencies)) },
+                    onOpenTts = { settingsBackStack.add(AppRoute.TtsSettingsRoute) },
+                    onOpenSync = { settingsBackStack.add(AppRoute.SyncSettingsRoute) },
+                    onOpenDiagnosticsRecords = { kind -> settingsBackStack.add(AppRoute.DiagnosticsRecordsRoute(kind)) },
+                )
+                AppRoute.SyncSettingsRoute -> moe.antimony.hoshi.features.sync.SyncSettingsView(
+                    onClose = ::popRoute,
+                    onOpenQueue = { settingsBackStack.add(AppRoute.SyncQueueRoute) },
+                )
+                AppRoute.SyncQueueRoute -> moe.antimony.hoshi.features.sync.SyncQueueView(onClose = ::popRoute)
+                is AppRoute.DiagnosticsRecordsRoute -> DiagnosticsView(
+                    onClose = ::popRoute,
+                    records = route.kind,
+                    onOpenRecords = { kind -> settingsBackStack.add(AppRoute.DiagnosticsRecordsRoute(kind)) },
+                    modifier = Modifier.fillMaxSize(),
                 )
                 is AppRoute.AnkiCardFormatRoute -> AnkiCardFormatView(
                     formatId = route.formatId,
@@ -419,6 +445,15 @@ fun AppShell(
                     onDuplicated = ::returnFromDuplicatedAnkiFormat,
                     modifier = Modifier.fillMaxSize(),
                 )
+                AppRoute.TtsSettingsRoute -> moe.antimony.hoshi.features.tts.TtsSettingsView(onClose = ::popRoute,
+                    onOpenSection = { section -> settingsBackStack.add(when (section) {
+                        moe.antimony.hoshi.features.tts.TtsSettingsSection.Voice -> AppRoute.TtsVoiceSettingsRoute
+                        moe.antimony.hoshi.features.tts.TtsSettingsSection.Replacements -> AppRoute.TtsReplacementsSettingsRoute
+                        moe.antimony.hoshi.features.tts.TtsSettingsSection.Reading -> AppRoute.TtsReadingSettingsRoute
+                    }) })
+                AppRoute.TtsVoiceSettingsRoute -> moe.antimony.hoshi.features.tts.TtsSettingsSectionView(moe.antimony.hoshi.features.tts.TtsSettingsSection.Voice, ::popRoute)
+                AppRoute.TtsReplacementsSettingsRoute -> moe.antimony.hoshi.features.tts.TtsSettingsSectionView(moe.antimony.hoshi.features.tts.TtsSettingsSection.Replacements, ::popRoute)
+                AppRoute.TtsReadingSettingsRoute -> moe.antimony.hoshi.features.tts.TtsSettingsSectionView(moe.antimony.hoshi.features.tts.TtsSettingsSection.Reading, ::popRoute)
                 AppRoute.AnkiAdvancedRoute -> AnkiAdvancedView(
                     onClose = ::popRoute,
                     modifier = Modifier.fillMaxSize(),
@@ -429,11 +464,13 @@ fun AppShell(
                         startCharacter = route.startCharacter,
                         audiobookSession = route.audiobook,
                         autoplay = route.autoplay,
+                        skipSyncOnOpen = route.skipSyncOnOpen,
                         stateHolder = readerRouteStateHolder,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
                         onReaderKeyEventHandlerChange = currentOnReaderKeyEventHandlerChange,
                         onBookmarkSaved = readerBookmarkRefreshState::markDirty,
+                        onBookLoaded = dictionarySession::clearForReader,
                         onClose = ::closeReaderRoute,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -456,7 +493,7 @@ fun AppShell(
         }
     }
     val mainShellSceneDecorator = rememberMainShellSceneDecoratorStrategy(
-        selectedTab = effectiveSelectedTab,
+        selectedTab = selectedTab,
         visibleTabs = visibleMainTabs,
         onSelectedTabChange = ::selectMainTab,
     )
@@ -490,7 +527,7 @@ fun AppShell(
         entryDecorators = rememberAppNavEntryDecorators(),
         entryProvider = entryProvider,
     )
-    val currentEntries = when (effectiveSelectedTab) {
+    val currentEntries = when (selectedTab) {
         MainTab.Books -> booksEntries
         MainTab.Audiobooks -> audiobooksEntries
         MainTab.Grammar -> grammarEntries
@@ -499,15 +536,30 @@ fun AppShell(
         MainTab.Settings -> settingsEntries
     }
 
-    NavDisplay(
-        entries = currentEntries,
-        modifier = modifier,
-        onBack = ::popRoute,
-        sceneDecoratorStrategies = listOf(mainShellSceneDecorator),
-        transitionSpec = NoNavContentTransition,
-        popTransitionSpec = NoNavContentTransition,
-        predictivePopTransitionSpec = NoPredictiveNavContentTransition,
-    )
+    Box(modifier) {
+        RetainedTabContent(active = selectedTab == MainTab.Dictionary) {
+            NavDisplay(
+                entries = dictionaryEntries,
+                modifier = Modifier.fillMaxSize(),
+                onBack = ::popRoute,
+                sceneDecoratorStrategies = listOf(mainShellSceneDecorator),
+                transitionSpec = NoNavContentTransition,
+                popTransitionSpec = NoNavContentTransition,
+                predictivePopTransitionSpec = NoPredictiveNavContentTransition,
+            )
+        }
+        if (selectedTab != MainTab.Dictionary) {
+            NavDisplay(
+                entries = currentEntries,
+                modifier = Modifier.fillMaxSize(),
+                onBack = ::popRoute,
+                sceneDecoratorStrategies = listOf(mainShellSceneDecorator),
+                transitionSpec = NoNavContentTransition,
+                popTransitionSpec = NoNavContentTransition,
+                predictivePopTransitionSpec = NoPredictiveNavContentTransition,
+            )
+        }
+    }
 }
 
 @Composable
@@ -536,15 +588,21 @@ private fun TopLevelRouteContent(
     pendingImportUri: Uri?,
     onPendingImportConsumed: () -> Unit,
     readerSettings: ReaderSettings,
-    onReaderSettingsChange: (ReaderSettings) -> Unit,
-    onOpenReader: (String) -> Unit,
+    onReaderSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
+    onOpenReader: (String, Boolean) -> Unit,
     onOpenAudiobook: (AudiobookOpenRequest) -> Unit,
     onOpenGrammarCard: (String) -> Unit,
     grammarCardRequest: String?,
     onGrammarCardRequestConsumed: () -> Unit,
     bookshelfRefreshKey: Int,
     dictionaryFocusRequestKey: Int,
+    pendingDictionaryLookupRequest: PendingDictionaryLookupRequest? = null,
+    onPendingDictionaryLookupConsumed: () -> Unit = {},
+    dictionarySession: DictionarySearchSession? = null,
+    isActive: Boolean = true,
     onSettingsDestination: (SettingsDestination) -> Unit = {},
+    onOpenStatisticsSettings: () -> Unit = {},
+    onOpenBookStatistics: (String) -> Unit = {},
 ) {
     val layoutSpec = currentMainShellLayoutSpec()
     when (selectedTab) {
@@ -569,11 +627,17 @@ private fun TopLevelRouteContent(
             modifier = Modifier.fillMaxSize(),
         )
         MainTab.Dictionary -> DictionarySearchView(
+            session = requireNotNull(dictionarySession),
+            isActive = isActive,
             readerSettings = readerSettings,
             focusRequestKey = dictionaryFocusRequestKey,
+            pendingLookupRequest = pendingDictionaryLookupRequest,
+            onPendingLookupConsumed = onPendingDictionaryLookupConsumed,
             modifier = Modifier.fillMaxSize(),
         )
         MainTab.Statistics -> StatisticsView(
+            onOpenSettings = onOpenStatisticsSettings,
+            onOpenBook = onOpenBookStatistics,
             layoutSpec = layoutSpec,
             modifier = Modifier.fillMaxSize(),
         )
@@ -588,16 +652,24 @@ private fun TopLevelRouteContent(
 @Composable
 private fun SettingsDetailDestination(
     route: AppRoute.SettingsDetailRoute,
-    readerSettings: ReaderSettings,
-    onReaderSettingsChange: (ReaderSettings) -> Unit,
-    sasayakiSettings: SasayakiSettings,
-    onSasayakiSettingsChange: (SasayakiSettings) -> Unit,
+    effectiveProfileName: String,
+    readerSettings: SettingsLoadState<ReaderSettings>,
+    onRetryReaderSettings: () -> Unit,
+    onReaderSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
+    sasayakiSettings: SettingsLoadState<SasayakiSettings>,
+    onRetrySasayakiSettings: () -> Unit,
+    onSasayakiSettingsChange: ((SasayakiSettings) -> SasayakiSettings) -> Unit,
     readerFontManager: ReaderFontManager,
     onClose: () -> Unit,
     onBooksRestored: () -> Unit,
     onSelectedTabChange: (MainTab) -> Unit,
     onOpenAnkiFormat: (String) -> Unit,
     onOpenAnkiAdvanced: () -> Unit,
+    onOpenTts: () -> Unit,
+    onOpenSync: () -> Unit,
+    onOpenDependencies: () -> Unit,
+    onOpenAcknowledgements: () -> Unit,
+    onOpenDiagnosticsRecords: (DiagnosticsRecordKind) -> Unit,
 ) {
     when (route.section) {
         SettingsDetailSection.Dictionaries -> DictionaryView(
@@ -614,10 +686,17 @@ private fun SettingsDetailDestination(
             onClose = onClose,
             modifier = Modifier.fillMaxSize(),
         )
+        SettingsDetailSection.Display -> DisplaySettingsScreen(
+            onClose = onClose,
+            modifier = Modifier.fillMaxSize(),
+        )
         SettingsDetailSection.Appearance -> ReaderAppearanceScreen(
             settings = readerSettings,
+            onRetrySettings = onRetryReaderSettings,
+            profileName = effectiveProfileName,
             onSettingsChange = onReaderSettingsChange,
             sasayakiSettings = sasayakiSettings,
+            onRetrySasayakiSettings = onRetrySasayakiSettings,
             onSasayakiSettingsChange = onSasayakiSettingsChange,
             fontManager = readerFontManager,
             onClose = onClose,
@@ -625,22 +704,28 @@ private fun SettingsDetailDestination(
         )
         SettingsDetailSection.Behavior -> ReaderBehaviorScreen(
             settings = readerSettings,
+            onRetrySettings = onRetryReaderSettings,
             onSettingsChange = onReaderSettingsChange,
             onClose = onClose,
             modifier = Modifier.fillMaxSize(),
         )
         SettingsDetailSection.Advanced -> AdvancedSettingsView(
-            readerSettings = readerSettings,
-            onReaderSettingsChange = onReaderSettingsChange,
+            onOpenTts = onOpenTts,
+            onOpenSync = onOpenSync,
             onClose = onClose,
             onBooksRestored = onBooksRestored,
             modifier = Modifier.fillMaxSize(),
         )
         SettingsDetailSection.Diagnostics -> DiagnosticsView(
             onClose = onClose,
+            onOpenRecords = onOpenDiagnosticsRecords,
             modifier = Modifier.fillMaxSize(),
         )
+        SettingsDetailSection.Acknowledgements -> AboutAcknowledgementsScreen(onClose = onClose)
+        SettingsDetailSection.Dependencies -> AboutDependenciesScreen(onClose = onClose)
         SettingsDetailSection.About -> AboutScreen(
+            onOpenDependencies = onOpenDependencies,
+            onOpenAcknowledgements = onOpenAcknowledgements,
             onClose = onClose,
             modifier = Modifier.fillMaxSize(),
         )
@@ -667,47 +752,24 @@ internal fun nextDictionaryFocusRequestKey(
         currentKey
     }
 
-internal fun appShellVisibleMainTabs(readerSettings: ReaderSettings): List<MainTab> =
-    MainTab.entries.filter { tab ->
-        tab != MainTab.Statistics || readerSettings.enableStatistics && readerSettings.showStatisticsTab
-    }
-
-internal fun coerceAvailableMainTab(
-    requestedTab: MainTab,
-    visibleTabs: List<MainTab>,
-): MainTab =
-    if (requestedTab in visibleTabs) {
-        requestedTab
-    } else {
-        MainTab.Books
-    }
-
-internal fun normalizeStatisticsBackStackForVisibleTabs(
-    visibleTabs: List<MainTab>,
-    statisticsBackStack: MutableList<NavKey>,
-    onReaderRouteRemoved: () -> Unit = {},
-) {
-    if (MainTab.Statistics !in visibleTabs) {
-        statisticsBackStack.removeReaderRoutes(onReaderRouteRemoved = onReaderRouteRemoved)
-    }
-}
-
 private fun AppRoute.toMainTab(): MainTab = when (this) {
     AppRoute.MainRoute, AppRoute.BooksRoute -> MainTab.Books
     AppRoute.AudiobooksRoute -> MainTab.Audiobooks
     AppRoute.GrammarRoute -> MainTab.Grammar
     AppRoute.DictionaryRoute -> MainTab.Dictionary
-    AppRoute.StatisticsRoute -> MainTab.Statistics
+    AppRoute.StatisticsRoute, AppRoute.StatisticsSettingsRoute, is AppRoute.StatisticsBookRoute -> MainTab.Statistics
     AppRoute.SettingsRoute -> MainTab.Settings
     is AppRoute.ReaderRoute -> MainTab.Books
-    is AppRoute.SettingsDetailRoute -> MainTab.Settings
-    is AppRoute.AnkiCardFormatRoute, AppRoute.AnkiAdvancedRoute -> MainTab.Settings
+    is AppRoute.SettingsDetailRoute, is AppRoute.DiagnosticsRecordsRoute,
+    AppRoute.SyncSettingsRoute, AppRoute.SyncQueueRoute -> MainTab.Settings
+    is AppRoute.AnkiCardFormatRoute, AppRoute.AnkiAdvancedRoute, AppRoute.TtsSettingsRoute, AppRoute.TtsVoiceSettingsRoute, AppRoute.TtsReplacementsSettingsRoute, AppRoute.TtsReadingSettingsRoute -> MainTab.Settings
 }
 
 private fun SettingsDestination.toSection(): SettingsDetailSection = when (this) {
     SettingsDestination.Dictionaries -> SettingsDetailSection.Dictionaries
     SettingsDestination.Anki -> SettingsDetailSection.Anki
     SettingsDestination.Profiles -> SettingsDetailSection.Profiles
+    SettingsDestination.Display -> SettingsDetailSection.Display
     SettingsDestination.Appearance -> SettingsDetailSection.Appearance
     SettingsDestination.Behavior -> SettingsDetailSection.Behavior
     SettingsDestination.Advanced -> SettingsDetailSection.Advanced

@@ -2,6 +2,14 @@ package moe.antimony.hoshi.features.reader
 
 import androidx.compose.ui.unit.IntSize
 import kotlin.io.path.createTempDirectory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.epub.BookInfo
 import moe.antimony.hoshi.epub.EpubBook
@@ -10,6 +18,7 @@ import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.epub.SasayakiMatch
 import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupState
+import moe.antimony.hoshi.features.sasayaki.SasayakiCueRevealSource
 import moe.antimony.hoshi.features.sasayaki.SasayakiSheetTab
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import org.junit.Assert.assertEquals
@@ -19,6 +28,70 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReaderWebViewStateHolderTest {
+    @Test
+    fun syncedBookmarkRestoresSamePositionWithoutAddingJumpHistory() {
+        val holder = stateHolder(initialIndex = 2)
+        holder.jumpToWithHistory(ReaderChapterPosition(3, 0.1))
+        holder.markWebViewRestored()
+        val epoch = holder.webViewRestoreEpoch
+        holder.applySyncedBookmark(ReaderChapterPosition(3, 0.1))
+        assertEquals(epoch + 1, holder.webViewRestoreEpoch)
+        assertTrue(holder.isWebViewRestoring)
+        assertEquals(ReaderChapterPosition(2, 0.0), holder.backTargetPosition)
+        assertNull(holder.recordContinuousScrollProgress(ReaderChapterPosition(holder.readerPosition.loadPosition.index, 0.9), epoch))
+        holder.markWebViewRestored()
+        assertEquals(ReaderChapterPosition(3, 0.1), holder.readerPosition.displayedPosition)
+    }
+
+    @Test
+    fun rendererRecoveryPreservesUnfinishedCueLandingButDoesNotRevealCompletedCue() {
+        val cue = PendingSasayakiCue(sasayakiProgressCue(80), true, SasayakiCueRevealSource.DirectJump)
+        val queued = cue.copy(cue = sasayakiProgressCue(120))
+        assertEquals(cue, readerSasayakiCueAfterRendererTermination(null, cue, null, cue))
+        assertEquals(cue, readerSasayakiCueAfterRendererTermination(null, null, cue.cue, cue))
+        assertEquals(queued, readerSasayakiCueAfterRendererTermination(queued, cue, null, cue))
+        assertEquals(cue.copy(reveal = false), readerSasayakiCueAfterRendererTermination(null, null, null, cue))
+        assertNull(readerSasayakiCueAfterRendererTermination(null, null, null, null))
+    }
+
+    @Test
+    fun rendererTerminationRestoresLatestAcceptedPositionAndKeepsHistory() {
+        val holder = stateHolder(initialIndex = 2)
+        holder.jumpToWithHistory(ReaderChapterPosition(3, 0.1))
+        holder.markWebViewRestored()
+        val oldEpoch = holder.webViewRestoreEpoch
+        holder.recordContinuousScrollProgress(ReaderChapterPosition(holder.readerPosition.loadPosition.index, 0.67), oldEpoch)
+
+        assertTrue(holder.onRendererTerminated(ReaderRendererTermination(0)))
+
+        assertEquals(ReaderChapterPosition(3, 0.67), holder.readerPosition.loadPosition)
+        assertEquals(ReaderChapterPosition(2, 0.0), holder.backTargetPosition)
+        assertEquals(1, holder.webViewGeneration)
+        assertTrue(holder.isWebViewRestoring)
+        assertFalse(holder.canAcceptReaderNavigationInput())
+        assertNull(holder.recordContinuousScrollProgress(ReaderChapterPosition(holder.readerPosition.loadPosition.index, 0.9), oldEpoch))
+        assertFalse(holder.onRendererTerminated(ReaderRendererTermination(0)))
+        assertEquals(1, holder.webViewGeneration)
+        holder.markWebViewRestored()
+        assertNull(holder.recordContinuousScrollProgress(ReaderChapterPosition(holder.readerPosition.loadPosition.index, 0.9), oldEpoch))
+        assertEquals(ReaderChapterPosition(3, 0.67), holder.readerPosition.displayedPosition)
+    }
+
+    @Test
+    fun repeatedTerminationDuringRestoreKeepsPendingNavigationTarget() {
+        val holder = stateHolder(initialIndex = 2)
+        holder.jumpTo(ReaderChapterPosition(4, 0.3), "section")
+        assertTrue(holder.onRendererTerminated(ReaderRendererTermination(0)))
+        assertEquals("section", holder.readerPosition.loadFragment)
+        assertTrue(holder.onRendererTerminated(ReaderRendererTermination(1)))
+        assertEquals(ReaderChapterPosition(4, 0.3), holder.readerPosition.loadPosition)
+        holder.markWebViewRestored()
+        holder.recordDisplayedProgress(0.55)
+        assertTrue(holder.onRendererTerminated(ReaderRendererTermination(2)))
+        assertNull(holder.readerPosition.loadFragment)
+        assertEquals(ReaderChapterPosition(4, 0.55), holder.readerPosition.loadPosition)
+    }
+
     @Test
     fun recordsDisplayedProgressWithoutChangingLoadTarget() {
         val holder = stateHolder(initialIndex = 2)
@@ -145,16 +218,17 @@ class ReaderWebViewStateHolderTest {
         val holder = stateHolder(initialIndex = 2)
 
         val next = holder.goToNextChapter(lastIndex = 3)
-        val ignored = holder.recordContinuousScrollProgress(0.72, holder.webViewRestoreEpoch)
+        val ignored = holder.recordContinuousScrollProgress(ReaderChapterPosition(holder.readerPosition.loadPosition.index, 0.72), holder.webViewRestoreEpoch)
 
         assertEquals(ReaderChapterPosition(index = 3, progress = 0.0), next)
         assertNull(ignored)
         assertEquals(ReaderChapterPosition(index = 3, progress = 0.0), holder.readerPosition.displayedPosition)
 
         holder.markWebViewRestored()
-        val saved = holder.recordContinuousScrollProgress(0.12, holder.webViewRestoreEpoch)
+        val saved = holder.recordContinuousScrollProgress(ReaderChapterPosition(4, 0.12), holder.webViewRestoreEpoch)
 
-        assertEquals(ReaderChapterPosition(index = 3, progress = 0.12), saved)
+        assertEquals(ReaderChapterPosition(index = 4, progress = 0.12), saved)
+        assertEquals(next, holder.readerPosition.loadPosition)
         assertEquals(saved, holder.readerPosition.displayedPosition)
     }
 
@@ -255,7 +329,7 @@ class ReaderWebViewStateHolderTest {
     @Test
     fun sasayakiChapterLoadResetsStatisticsBaselineAfterSavingHiddenJumpTarget() {
         val events = mutableListOf<String>()
-        val statistics = listOf(ReadingStatistics(title = "Book", dateKey = "2026-06-24", charactersRead = 12))
+        val statistics = mapOf("session" to moe.antimony.hoshi.features.sync.Timestamped<moe.antimony.hoshi.epub.ReadingSession?>(1, moe.antimony.hoshi.epub.ReadingSession(0, 1, 12)))
         val target = ReaderChapterPosition(index = 3, progress = 0.75)
 
         val saved = readerSasayakiChapterLoadPosition(
@@ -271,7 +345,7 @@ class ReaderWebViewStateHolderTest {
                 events += "reset"
             },
             saveReaderPosition = { position, savedStatistics ->
-                events += "save ${position.index}:${position.progress} ${savedStatistics?.single()?.charactersRead}"
+                events += "save ${position.index}:${position.progress} ${savedStatistics?.values?.single()?.value?.charactersRead}"
             },
         )
 
@@ -372,7 +446,7 @@ class ReaderWebViewStateHolderTest {
 
         holder.goToNextChapter(lastIndex = 3)
         holder.markWebViewRestored()
-        val staleProgress = holder.recordContinuousScrollProgress(0.72, oldEpoch)
+        val staleProgress = holder.recordContinuousScrollProgress(ReaderChapterPosition(holder.readerPosition.loadPosition.index, 0.72), oldEpoch)
 
         assertNull(staleProgress)
         assertEquals(ReaderChapterPosition(index = 3, progress = 0.0), holder.readerPosition.displayedPosition)
@@ -386,7 +460,7 @@ class ReaderWebViewStateHolderTest {
 
         holder.goToNextChapter(lastIndex = 3)
         holder.markWebViewRestored()
-        val staleProgress = holder.recordContinuousScrollDisplayProgress(1.0, oldEpoch)
+        val staleProgress = holder.recordContinuousScrollProgress(ReaderChapterPosition(holder.readerPosition.loadPosition.index, 1.0), oldEpoch)
 
         assertNull(staleProgress)
         assertEquals(ReaderChapterPosition(index = 3, progress = 0.0), holder.readerPosition.displayedPosition)
@@ -409,13 +483,13 @@ class ReaderWebViewStateHolderTest {
         val holder = stateHolder(initialIndex = 1)
         holder.updateViewportSize(IntSize(800, 1200))
         holder.markWebViewRestored()
-        holder.markSasayakiPausedByLookup()
-        holder.setLookupPopups(listOf(lookupPopup()))
+        holder.sasayakiLookupPause.pauseIfPlaying(true, true) { {} }
+        holder.updateLookupPopups(listOf(lookupPopup()))
 
         holder.updateViewportSize(IntSize(900, 1200))
 
         assertTrue(holder.lookupPopups.isEmpty())
-        assertFalse(holder.sasayakiWasPausedByLookup)
+        assertFalse(holder.sasayakiLookupPause.pending)
     }
 
     @Test
@@ -526,63 +600,6 @@ class ReaderWebViewStateHolderTest {
     }
 
     @Test
-    fun readerChapterHtmlInjectsSingleEarlyViewportMetaBeforeBodyContent() {
-        val html = """
-            <!doctype html>
-            <html>
-            <head>
-                <title>Chapter</title>
-                <meta name="viewport" content="width=320">
-            </head>
-            <body><p>Reader text</p></body>
-            </html>
-        """.trimIndent()
-
-        val prepared = readerHtmlWithEarlyViewport(html)
-
-        assertEquals(1, Regex("""<meta\s+name=["']viewport["']""").findAll(prepared).count())
-        assertTrue(
-            prepared.indexOf("width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no") <
-                prepared.indexOf("<body>"),
-        )
-        assertTrue(prepared.contains("<p>Reader text</p>"))
-    }
-
-    @Test
-    fun readerChapterHtmlKeepsXmlDeclarationAtDocumentStart() {
-        val html = """
-
-              <?xml version="1.0" encoding="UTF-8"?>
-              <html xmlns="http://www.w3.org/1999/xhtml">
-              <head><title>Reader</title></head>
-              <body><p>Reader text</p></body>
-              </html>
-        """.trimIndent()
-
-        val prepared = readerHtmlWithEarlyViewport(html)
-
-        assertTrue(prepared.startsWith("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"))
-        assertFalse(prepared.startsWith("\n"))
-        assertFalse(prepared.startsWith(" "))
-        assertTrue(prepared.contains("<meta name=\"viewport\""))
-    }
-
-    @Test
-    fun readerChapterHtmlDoesNotFabricateHeadForMalformedXhtmlLikeIos() {
-        val html = """
-            <html>
-            <body><p>Reader text</p></body>
-            </html>
-        """.trimIndent()
-
-        val prepared = readerHtmlWithEarlyViewport(html)
-
-        assertFalse(prepared.contains("<head>"))
-        assertFalse(prepared.contains("<meta name=\"viewport\""))
-        assertTrue(prepared.contains("<p>Reader text</p>"))
-    }
-
-    @Test
     fun sasayakiTopToggleSpaceIsReservedBeforeSidecarsAreParsed() {
         val root = createTempDirectory("hoshi-sasayaki-sidecar").toFile()
         try {
@@ -599,8 +616,40 @@ class ReaderWebViewStateHolderTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun syncedLayoutSettingsReloadAtDisplayedPosition() {
+    fun rapidAppearanceEditsRestoreOnlyTheFinalLayoutAndDismissalFlushesThePreview() = runTest {
+        val holder = stateHolder(initialIndex = 1)
+        val initial = holder.effectiveSettings
+        holder.markWebViewRestored()
+        holder.recordDisplayedProgress(0.35)
+        holder.openAppearanceFromMenu()
+        val epoch = holder.webViewRestoreEpoch
+        var preview: Job? = null
+        repeat(5) { step ->
+            preview?.cancel()
+            preview = launch { holder.syncSettings(initial.copy(fontSize = initial.fontSize + step + 1)) }
+            advanceTimeBy(150)
+            assertEquals(epoch, holder.webViewRestoreEpoch)
+        }
+        preview?.join()
+        assertEquals(initial.fontSize + 5, holder.effectiveSettings.fontSize)
+        assertEquals(epoch + 1, holder.webViewRestoreEpoch)
+        assertEquals(ReaderChapterPosition(1, 0.35), holder.readerPosition.loadPosition)
+
+        val final = holder.effectiveSettings.copy(horizontalPadding = 12)
+        val pending = launch { holder.syncSettings(final) }
+        runCurrent()
+        holder.dismissAppearance()
+        pending.cancel()
+        val dismissedAt = testScheduler.currentTime
+        holder.syncSettings(final)
+        assertEquals(dismissedAt, testScheduler.currentTime)
+        assertEquals(final, holder.effectiveSettings)
+    }
+
+    @Test
+    fun syncedLayoutSettingsReloadAtDisplayedPosition() = runTest {
         val holder = stateHolder(initialIndex = 1)
         holder.markWebViewRestored()
         holder.recordDisplayedProgress(0.35)
@@ -615,7 +664,7 @@ class ReaderWebViewStateHolderTest {
     }
 
     @Test
-    fun syncedChromeOnlySettingsDoNotReloadWebView() {
+    fun syncedChromeOnlySettingsDoNotReloadWebView() = runTest {
         val holder = stateHolder(initialIndex = 1)
         holder.markWebViewRestored()
         val previousEpoch = holder.webViewRestoreEpoch
@@ -627,7 +676,7 @@ class ReaderWebViewStateHolderTest {
     }
 
     @Test
-    fun syncedEInkModeDoesNotReloadWebView() {
+    fun syncedEInkModeDoesNotReloadWebView() = runTest {
         val holder = stateHolder(initialIndex = 1)
         holder.markWebViewRestored()
         val previousEpoch = holder.webViewRestoreEpoch
@@ -639,12 +688,32 @@ class ReaderWebViewStateHolderTest {
     }
 
     @Test
-    fun appliedPopupSettingsDoNotReloadWebView() {
+    fun paragraphEInkSwitchReloadsAtDisplayedPositionInBothDirections() = runTest {
+        for (eInk in listOf(false, true)) {
+            val settings = ReaderSettings(paragraphMode = true, eInkMode = eInk)
+            val holder = ReaderWebViewStateHolder(settings, ReaderChapterPosition(1, 0.1))
+            holder.markWebViewRestored()
+            holder.recordDisplayedProgress(0.35)
+            val epoch = holder.webViewRestoreEpoch
+
+            holder.syncSettings(settings.copy(eInkMode = !eInk))
+
+            assertEquals(ReaderChapterPosition(1, 0.35), holder.readerPosition.loadPosition)
+            assertEquals(epoch + 1, holder.webViewRestoreEpoch)
+            assertTrue(holder.isWebViewRestoring)
+            assertFalse(holder.canAcceptReaderNavigationInput())
+        }
+        val continuous = ReaderSettings(viewMode = ReaderViewMode.Continuous, paragraphMode = true)
+        assertEquals(continuous.readerContentReloadKey(), continuous.copy(eInkMode = true).readerContentReloadKey())
+    }
+
+    @Test
+    fun syncedPopupSettingsDoNotReloadWebView() = runTest {
         val holder = stateHolder(initialIndex = 1)
         holder.markWebViewRestored()
         val previousEpoch = holder.webViewRestoreEpoch
 
-        holder.applySettings(
+        holder.syncSettings(
             ReaderSettings(
                 popupWidth = 420,
                 popupHeight = 360,
@@ -687,60 +756,59 @@ class ReaderWebViewStateHolderTest {
         val base = ReaderSettings()
 
         assertFalse(base.readerContentReloadKey() == base.copy(fontSize = 28).readerContentReloadKey())
+        val furiganaKeys = FuriganaMode.entries.map { base.copy(furiganaMode = it).readerContentReloadKey() }
+        assertEquals(4, furiganaKeys.toSet().size)
         assertFalse(base.readerContentReloadKey() == base.copy(verticalWriting = false).readerContentReloadKey())
         assertFalse(base.readerContentReloadKey() == base.copy(paragraphSpacing = 1.2).readerContentReloadKey())
     }
 
     @Test
-    fun readerContentReloadKeyChangesForVisualNovelModeAndSplitSettings() {
+    fun readerContentReloadKeyChangesForParagraphModeAndSplitSettings() {
         val base = ReaderSettings()
-        val visualNovel = base.copy(viewMode = ReaderViewMode.VisualNovel)
+        val paragraph = base.copy(paragraphMode = true)
 
-        assertFalse(base.readerContentReloadKey() == visualNovel.readerContentReloadKey())
+        assertFalse(base.readerContentReloadKey() == paragraph.readerContentReloadKey())
         assertFalse(
-            visualNovel.readerContentReloadKey() ==
-                visualNovel.copy(visualNovelScreenMode = VisualNovelScreenMode.Sentences).readerContentReloadKey(),
+            paragraph.readerContentReloadKey() ==
+                paragraph.copy(maxSentencesPerPage = 1).readerContentReloadKey(),
         )
         assertFalse(
-            visualNovel.readerContentReloadKey() ==
-                visualNovel.copy(visualNovelSentencesPerScreen = 4).readerContentReloadKey(),
+            paragraph.readerContentReloadKey() ==
+                paragraph.copy(maxSentencesPerPage = 4).readerContentReloadKey(),
         )
         assertFalse(
-            visualNovel.readerContentReloadKey() ==
-                visualNovel.copy(visualNovelPreserveDialogueBubbles = true).readerContentReloadKey(),
+            paragraph.readerContentReloadKey() ==
+                paragraph.copy(splitDialogue = true).readerContentReloadKey(),
         )
-        assertFalse(
-            visualNovel.readerContentReloadKey() ==
-                visualNovel.copy(visualNovelMergeCrossScreenSasayakiCues = true).readerContentReloadKey(),
-        )
+        assertEquals(paragraph.readerContentReloadKey(), paragraph.copy(textAnimation = true).readerContentReloadKey())
     }
 
     @Test
-    fun readerContentReloadKeyIgnoresVisualNovelRevealSpeed() {
-        val base = ReaderSettings(viewMode = ReaderViewMode.VisualNovel)
-        val changedSpeed = base.copy(visualNovelRevealSpeed = 0)
+    fun readerContentReloadKeyIgnoresParagraphRevealSpeed() {
+        val base = ReaderSettings(paragraphMode = true)
+        val changedSpeed = base.copy(textAnimation = false)
 
         assertEquals(base.readerContentReloadKey(), changedSpeed.readerContentReloadKey())
     }
 
     @Test
-    fun syncedVisualNovelRevealSpeedDoesNotReloadWebView() {
+    fun syncedParagraphRevealSpeedDoesNotReloadWebView() = runTest {
         val holder = stateHolder(initialIndex = 1)
         holder.markWebViewRestored()
         val previousEpoch = holder.webViewRestoreEpoch
 
-        holder.syncSettings(ReaderSettings(visualNovelRevealSpeed = 80))
+        holder.syncSettings(ReaderSettings(textSpeed = 80))
 
         assertFalse(holder.isWebViewRestoring)
         assertEquals(previousEpoch, holder.webViewRestoreEpoch)
-        assertEquals(80, holder.effectiveSettings.visualNovelRevealSpeed)
+        assertEquals(80, holder.effectiveSettings.textSpeed)
     }
 
     @Test
-    fun readerContentReloadKeyIgnoresVisualNovelClickAdvanceSetting() {
-        val base = ReaderSettings(viewMode = ReaderViewMode.VisualNovel)
+    fun readerContentReloadKeyIgnoresParagraphClickAdvanceSetting() {
+        val base = ReaderSettings(paragraphMode = true)
 
-        assertEquals(base.readerContentReloadKey(), base.copy(visualNovelClickAdvance = false).readerContentReloadKey())
+        assertEquals(base.readerContentReloadKey(), base.copy(paragraphClickAdvance = false).readerContentReloadKey())
     }
 
     @Test
@@ -776,12 +844,24 @@ class ReaderWebViewStateHolderTest {
     }
 
     @Test
-    fun readerAppearanceUpdateKeyTracksVisualNovelRevealSpeedWithoutReloadingContent() {
+    fun readerAppearanceUpdateKeyTracksCustomTextColorWithoutReloadingContent() {
+        val blue = ReaderSettings(theme = ReaderTheme.Custom, customTextColor = 0xFF5F8FFF)
+        val red = blue.copy(customTextColor = 0xFFFF0000)
+        val blueKey = readerAppearanceUpdateKey(blue, false, 0xFF111111, 0xFFFFFFFF)
+        val redKey = readerAppearanceUpdateKey(red, false, 0xFF111111, 0xFFFFFFFF)
+
+        assertEquals(blue.readerContentReloadKey(), red.readerContentReloadKey())
+        assertEquals("#5f8fff", blueKey.textColorCss)
+        assertEquals("#ff0000", redKey.textColorCss)
+    }
+
+    @Test
+    fun readerAppearanceUpdateKeyTracksParagraphRevealSpeedWithoutReloadingContent() {
         val base = ReaderSettings(
-            viewMode = ReaderViewMode.VisualNovel,
-            visualNovelRevealSpeed = 45,
+            paragraphMode = true,
+            textSpeed = 45,
         )
-        val changedSpeed = base.copy(visualNovelRevealSpeed = 90)
+        val changedSpeed = base.copy(textSpeed = 90)
 
         assertEquals(base.readerContentReloadKey(), changedSpeed.readerContentReloadKey())
         assertFalse(
@@ -908,28 +988,149 @@ class ReaderWebViewStateHolderTest {
     }
 
     @Test
-    fun emptyLookupStackConsumesSasayakiResumeRequest() {
+    fun firstBackCanCloseReaderWithoutRevealingChrome() = runTest {
         val holder = stateHolder()
-        holder.markSasayakiPausedByLookup()
-        var resumed = 0
+        holder.syncSettings(ReaderSettings(exitReaderOnFirstBack = true))
+        holder.enterFocusModeForReaderInteraction()
 
-        holder.setLookupPopups(emptyList()) { resumed += 1 }
-        holder.setLookupPopups(emptyList()) { resumed += 1 }
-
-        assertEquals(1, resumed)
-        assertFalse(holder.sasayakiWasPausedByLookup)
+        assertTrue(holder.handleBackNavigation())
+        assertTrue(holder.focusMode)
     }
 
     @Test
-    fun lookupAutoPauseOnlyMarksWhenEnabledAutoPauseAndPlaying() {
-        val holder = stateHolder()
+    fun backNavigationClosesReaderWithVisibleChromeForEitherPreference() = runTest {
+        for (exitOnFirstBack in listOf(false, true)) {
+            val holder = stateHolder()
+            holder.syncSettings(ReaderSettings(exitReaderOnFirstBack = exitOnFirstBack))
 
-        assertFalse(holder.shouldPauseSasayakiForLookup(enabled = true, autoPause = true, isPlaying = false))
-        assertFalse(holder.sasayakiWasPausedByLookup)
-        assertTrue(holder.shouldPauseSasayakiForLookup(enabled = true, autoPause = true, isPlaying = true))
-        assertTrue(holder.sasayakiWasPausedByLookup)
-        assertFalse(holder.shouldPauseSasayakiForLookup(enabled = true, autoPause = false, isPlaying = true))
-        assertFalse(holder.sasayakiWasPausedByLookup)
+            assertTrue(holder.handleBackNavigation())
+            assertFalse(holder.focusMode)
+        }
+    }
+
+    @Test
+    fun changingFirstBackPreferencePreservesContentAndUsesLatestValue() = runTest {
+        val holder = stateHolder(initialIndex = 2, initialProgress = 0.4)
+        holder.markWebViewRestored()
+        holder.enterFocusModeForReaderInteraction()
+        val restoreEpoch = holder.webViewRestoreEpoch
+        val position = holder.readerPosition
+
+        holder.syncSettings(ReaderSettings(exitReaderOnFirstBack = true))
+
+        assertTrue(holder.handleBackNavigation())
+        assertTrue(holder.focusMode)
+        assertEquals(restoreEpoch, holder.webViewRestoreEpoch)
+        assertEquals(position, holder.readerPosition)
+        assertFalse(holder.isWebViewRestoring)
+
+        holder.syncSettings(ReaderSettings(exitReaderOnFirstBack = false))
+
+        assertFalse(holder.handleBackNavigation())
+        assertFalse(holder.focusMode)
+        assertEquals(restoreEpoch, holder.webViewRestoreEpoch)
+        assertEquals(position, holder.readerPosition)
+        assertFalse(holder.isWebViewRestoring)
+    }
+
+    @Test
+    fun replacingLookupStackKeepsBothNarrationSourcesPausedUntilFinalDismissal() {
+        for (tts in listOf(false, true)) {
+            val holder = stateHolder()
+            val pauseState = if (tts) holder.ttsLookupPause else holder.sasayakiLookupPause
+            var pauses = 0
+            var resumes = 0
+            pauseState.pauseIfPlaying(true, true) { pauses++; { resumes++ } }
+            holder.updateLookupPopups(listOf(lookupPopup()))
+            holder.updateLookupPopups(listOf(lookupPopup().copy(id = "replacement")))
+            // A second selection must not replace the original resume even with a stale playing snapshot.
+            pauseState.pauseIfPlaying(true, true) { pauses++; { resumes++ } }
+            assertEquals(1, pauses)
+            assertEquals(0, resumes)
+            assertTrue(pauseState.pending)
+            holder.updateLookupPopups(emptyList())
+            holder.updateLookupPopups(emptyList())
+            assertEquals(1, resumes)
+            assertFalse(pauseState.pending)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun dismissedMiningContinuesWhileTheReopenedPopupCanPrepareIndependently() = runTest {
+        val holder = stateHolder()
+        val original = lookupPopup()
+        val child = lookupPopup()
+        val reopened = lookupPopup()
+        val finishWrite = CompletableDeferred<Unit>()
+        val written = mutableListOf<String>()
+        val replies = mutableListOf<String>()
+        fun submit(popup: LookupPopupItem, write: suspend () -> Unit) {
+            holder.startLookupMining(backgroundScope, popup.id, onResult = { replies += popup.id }) {
+                write()
+                written += popup.id
+                true
+            }
+        }
+        holder.updateLookupPopups(listOf(original, child))
+        submit(original) {
+            finishWrite.await()
+        }
+        submit(child) {}
+        advanceTimeBy(1_000)
+        assertEquals(listOf(child.id), written)
+
+        holder.updateLookupPopups(emptyList())
+        holder.updateLookupPopups(listOf(reopened))
+        submit(reopened) {}
+        runCurrent()
+        assertEquals(listOf(child.id, reopened.id), written)
+
+        finishWrite.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(child.id, reopened.id, original.id), written)
+        assertEquals(listOf(child.id, reopened.id), replies)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun leavingReaderCancelsAcceptedMiningAfterPopupDismissal() = runTest {
+        val holder = stateHolder()
+        val popup = lookupPopup()
+        val prepared = CompletableDeferred<Unit>()
+        var completed = false
+        holder.updateLookupPopups(listOf(popup))
+        holder.startLookupMining(backgroundScope, popup.id, onResult = { error("Unexpected reply") }) {
+            prepared.await()
+            completed = true
+            true
+        }
+        runCurrent()
+        holder.updateLookupPopups(emptyList())
+        backgroundScope.cancel()
+        prepared.complete(Unit)
+        runCurrent()
+        assertFalse(completed)
+    }
+
+    @Test
+    fun lookupPauseClearingOrDisabledAutoPauseNeverResumesPlayback() {
+        val holder = stateHolder()
+        for (pauseState in listOf(holder.sasayakiLookupPause, holder.ttsLookupPause)) {
+            var resumes = 0
+            pauseState.pauseIfPlaying(true, false) { error("Already paused") }
+            assertFalse(pauseState.pending)
+            pauseState.pauseIfPlaying(false, true) { error("Auto-pause disabled") }
+            assertFalse(pauseState.pending)
+            pauseState.pauseIfPlaying(true, true) { { resumes++ } }
+            pauseState.clear()
+            holder.updateLookupPopups(emptyList())
+            assertEquals(0, resumes)
+            pauseState.pauseIfPlaying(true, true) { { resumes++ } }
+            pauseState.pauseIfPlaying(false, true) { error("Auto-pause disabled") }
+            holder.updateLookupPopups(emptyList())
+            assertEquals(0, resumes)
+        }
     }
 
     @Test
@@ -942,6 +1143,12 @@ class ReaderWebViewStateHolderTest {
         assertTrue(holder.showAppearance)
 
         holder.dismissAppearance()
+        holder.showReaderMenu()
+        holder.openDisplaySettingsFromMenu()
+        assertFalse(holder.showReaderMenu)
+        assertTrue(holder.showDisplaySettings)
+
+        holder.dismissDisplaySettings()
         holder.showReaderMenu()
         holder.openGoToFromMenu()
         assertFalse(holder.showReaderMenu)
@@ -1036,6 +1243,53 @@ class ReaderWebViewStateHolderTest {
 
         holder.toggleReaderMenu()
         assertFalse(holder.showReaderMenu)
+    }
+
+    @Test
+    fun searchLandingWaitsForMatchingRestoreAndIsConsumedOnce() {
+        val holder = stateHolder()
+        holder.markWebViewRestored()
+        val target = ReaderChapterPosition(1, 0.5)
+        holder.jumpToSearchResult(target, offset = 20, length = 3)
+        val epoch = holder.webViewRestoreEpoch
+        assertNull(holder.takeSearchHighlight(1, epoch))
+        holder.markWebViewRestored()
+        assertNull(holder.takeSearchHighlight(0, epoch))
+        assertNull(holder.takeSearchHighlight(1, epoch - 1))
+        assertEquals(ReaderSearchHighlight(1, 20, 3), holder.takeSearchHighlight(1, epoch))
+        assertNull(holder.takeSearchHighlight(1, epoch))
+    }
+
+    @Test
+    fun newerSearchAndOrdinaryNavigationInvalidatePendingLanding() {
+        val holder = stateHolder()
+        holder.markWebViewRestored()
+        holder.jumpToSearchResult(ReaderChapterPosition(0, 0.3), 3, 1)
+        val oldEpoch = holder.webViewRestoreEpoch
+        holder.jumpToSearchResult(ReaderChapterPosition(0, 0.6), 6, 2)
+        holder.markWebViewRestored()
+        assertNull(holder.takeSearchHighlight(0, oldEpoch))
+        assertEquals(ReaderSearchHighlight(0, 6, 2), holder.takeSearchHighlight(0, holder.webViewRestoreEpoch))
+        holder.jumpToSearchResult(ReaderChapterPosition(0, 0.8), 8, 1)
+        holder.navigateBackInJumpHistory()
+        holder.markWebViewRestored()
+        assertNull(holder.takeSearchHighlight(0, holder.webViewRestoreEpoch))
+        holder.navigateForwardInJumpHistory()
+        holder.markWebViewRestored()
+        assertNull(holder.takeSearchHighlight(0, holder.webViewRestoreEpoch))
+    }
+
+    @Test
+    fun samePositionSearchStillRestoresWithoutDuplicatingHistory() {
+        val holder = stateHolder(initialProgress = 0.4)
+        holder.markWebViewRestored()
+        val epoch = holder.webViewRestoreEpoch
+        holder.jumpToSearchResult(ReaderChapterPosition(0, 0.4), 4, 0)
+        assertTrue(holder.isWebViewRestoring)
+        assertTrue(holder.webViewRestoreEpoch > epoch)
+        assertNull(holder.backTargetPosition)
+        holder.markWebViewRestored()
+        assertEquals(ReaderSearchHighlight(0, 4, 0), holder.takeSearchHighlight(0, holder.webViewRestoreEpoch))
     }
 
     private fun stateHolder(

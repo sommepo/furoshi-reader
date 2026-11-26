@@ -38,7 +38,7 @@ class SasayakiVnBlankTapTest {
     fun blankTapIgnoresPushToContinueOutsideVisualNovelPlayback() {
         assertEquals(
             SasayakiVnBlankTapResult.Ignored,
-            result(viewMode = ReaderViewMode.Paginated, waitingForContinue = true),
+            result(viewMode = ReaderViewMode.Paginated, paragraphMode = false, waitingForContinue = true),
         )
         assertEquals(
             SasayakiVnBlankTapResult.Ignored,
@@ -47,22 +47,25 @@ class SasayakiVnBlankTapTest {
         assertFalse(
             sasayakiBindsAudioToVisibleVnScreen(
                 pauseAtScreenEnd = true,
-                viewMode = ReaderViewMode.VisualNovel,
+                viewMode = ReaderViewMode.Paginated,
                 hasPlayer = false,
+                paragraphMode = true,
             ),
         )
         assertTrue(
             sasayakiBindsAudioToVisibleVnScreen(
                 pauseAtScreenEnd = true,
-                viewMode = ReaderViewMode.VisualNovel,
+                viewMode = ReaderViewMode.Paginated,
                 hasPlayer = true,
+                paragraphMode = true,
             ),
         )
     }
 
     private fun result(
         pauseAtScreenEnd: Boolean = true,
-        viewMode: ReaderViewMode = ReaderViewMode.VisualNovel,
+        viewMode: ReaderViewMode = ReaderViewMode.Paginated,
+        paragraphMode: Boolean = true,
         hasPlayer: Boolean = true,
         waitingForContinue: Boolean = false,
         lookupVisible: Boolean = false,
@@ -72,5 +75,6 @@ class SasayakiVnBlankTapTest {
         hasPlayer = hasPlayer,
         waitingForContinue = waitingForContinue,
         lookupVisible = lookupVisible,
+        paragraphMode = paragraphMode,
     )
 }

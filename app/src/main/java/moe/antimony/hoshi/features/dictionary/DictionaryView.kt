@@ -1,11 +1,14 @@
 package moe.antimony.hoshi.features.dictionary
 
+import moe.antimony.hoshi.ui.theme.hoshiSurfaces
+import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.core.Animatable
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -24,10 +27,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
@@ -36,14 +42,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.AlertDialog
+import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.DropdownMenu
+import moe.antimony.hoshi.ui.HoshiDropdownMenu as DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -52,7 +59,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -61,9 +67,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DataObject
@@ -89,7 +93,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -109,6 +112,7 @@ import moe.antimony.hoshi.dictionary.DictionaryInfo
 import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.dictionary.recommendedDictionariesForLanguage
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
+import moe.antimony.hoshi.features.settings.SettingsLoadState
 import moe.antimony.hoshi.features.reader.ReaderFontManager
 import moe.antimony.hoshi.importing.ImportFileType
 import moe.antimony.hoshi.importing.MultipleFileImportContent
@@ -116,12 +120,18 @@ import moe.antimony.hoshi.importing.importDisplayName
 import moe.antimony.hoshi.ui.HoshiBlockingProgressOverlay
 import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.hoshiTextFieldCursorBrush
+import moe.antimony.hoshi.ui.rememberSyncedTextFieldState
 import kotlin.math.roundToInt
 
-private val DictionarySwitchColor = Color(0xFF34C759)
 
-internal fun scanNonJapaneseTextSettingVisible(contentLanguageProfile: ContentLanguageProfile): Boolean =
-    contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.JapaneseLanguageId
+@androidx.annotation.StringRes
+internal fun scanOtherLanguageTextLabel(contentLanguageProfile: ContentLanguageProfile): Int? =
+    when (contentLanguageProfile.dictionaryLanguageId) {
+        ContentLanguageProfile.JapaneseLanguageId -> R.string.dictionary_scan_non_japanese
+        ContentLanguageProfile.ChineseLanguageId -> R.string.dictionary_scan_non_chinese
+        ContentLanguageProfile.KoreanLanguageId -> R.string.dictionary_scan_non_korean
+        else -> null
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,13 +147,10 @@ fun DictionaryView(
     var destination by remember { mutableStateOf<DictionaryDestination?>(null) }
     var showUpdateConfirmation by remember { mutableStateOf(false) }
     var showDownloadConfirmation by remember { mutableStateOf(false) }
+    var showStrokeOrderFontConfirmation by remember { mutableStateOf(false) }
     var intervalMenuExpanded by remember { mutableStateOf(false) }
     val recommendedDictionaries = remember(profileState.effectiveContentLanguageProfile.dictionaryLanguageId) {
         recommendedDictionariesForLanguage(profileState.effectiveContentLanguageProfile.dictionaryLanguageId)
-    }
-
-    LaunchedEffect(profileState.effectiveProfile.id) {
-        dictionaryViewModel.reload()
     }
 
     val importer = rememberLauncherForActivityResult(MultipleFileImportContent()) { uris: List<Uri> ->
@@ -169,7 +176,10 @@ fun DictionaryView(
     val selectedType = uiState.selectedType
     val currentDictionaries = uiState.currentDictionaries
     val settings = uiState.settings
-    val isBusy = uiState.isMutationInProgress || uiState.isImporting || uiState.isUpdating
+    val isBusy = uiState.isMutationInProgress ||
+        uiState.isImporting ||
+        uiState.isUpdating ||
+        uiState.isInstallingStrokeOrderFont
     val lastDictionaryUpdateText = settings.lastDictionaryUpdateEpochMillis
         ?.let { millis ->
             remember(millis) {
@@ -314,8 +324,23 @@ fun DictionaryView(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(dictionaryViewModel) {
         dictionaryViewModel.reload()
+    }
+
+    if (uiState.settingsPageState !is SettingsLoadState.Loaded) {
+        SettingsDetailScaffold(
+            state = uiState.settingsPageState,
+            title = stringResource(when (destination) {
+                DictionaryDestination.Settings -> R.string.settings_title
+                DictionaryDestination.CustomCss -> R.string.dictionary_custom_css
+                null -> R.string.settings_dictionaries
+            }),
+            onClose = { if (destination == null) onClose() else destination = null },
+            modifier = modifier,
+            onRetry = dictionaryViewModel::retrySettings,
+        ) { _, _ -> }
+        return
     }
 
     when (destination) {
@@ -323,7 +348,8 @@ fun DictionaryView(
             DictionarySettingsView(
                 settings = uiState.settings,
                 termDictionaries = uiState.dictionaries[DictionaryType.Term].orEmpty(),
-                showScanNonJapaneseText = scanNonJapaneseTextSettingVisible(
+                frequencyDictionaries = uiState.dictionaries[DictionaryType.Frequency].orEmpty(),
+                scanOtherLanguageTextLabelRes = scanOtherLanguageTextLabel(
                     profileState.effectiveContentLanguageProfile,
                 ),
                 onSettingsChange = dictionaryViewModel::updateSettings,
@@ -349,6 +375,8 @@ fun DictionaryView(
     val colorScheme = MaterialTheme.colorScheme
 
     SettingsDetailScaffold(
+        state = uiState.settingsPageState,
+        onRetry = dictionaryViewModel::retrySettings,
         title = stringResource(R.string.settings_dictionaries),
         onClose = {
             if (!isBusy) {
@@ -356,7 +384,7 @@ fun DictionaryView(
             }
         },
         modifier = modifier.fillMaxSize(),
-        containerColor = colorScheme.background,
+        containerColor = hoshiSurfaces.page,
         contentColor = colorScheme.onBackground,
         actions = {
             IconButton(
@@ -382,7 +410,7 @@ fun DictionaryView(
                 }
             }
         },
-    ) { innerPadding ->
+    ) { innerPadding, _ ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -401,8 +429,8 @@ fun DictionaryView(
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(24.dp),
-                            color = colorScheme.surface,
-                            border = BorderStroke(1.dp, colorScheme.outlineVariant),
+                            color = hoshiSurfaces.group,
+                            border = hoshiContainerBorder(),
                             tonalElevation = 0.dp,
                         ) {
                             Column {
@@ -427,6 +455,33 @@ fun DictionaryView(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         )
                         Spacer(modifier = Modifier.height(18.dp))
+                        if (uiState.showStrokeOrderFontDownload) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(24.dp),
+                                color = hoshiSurfaces.group,
+                                border = hoshiContainerBorder(),
+                                tonalElevation = 0.dp,
+                            ) {
+                                ListItem(
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                    headlineContent = {
+                                        Text(
+                                            text = stringResource(R.string.dictionary_download_stroke_order_font),
+                                            color = if (uiState.canDownloadStrokeOrderFont) {
+                                                colorScheme.primary
+                                            } else {
+                                                colorScheme.onSurface.copy(alpha = 0.38f)
+                                            },
+                                        )
+                                    },
+                                    modifier = Modifier.clickable(enabled = uiState.canDownloadStrokeOrderFont) {
+                                        showStrokeOrderFontConfirmation = true
+                                    },
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(18.dp))
+                        }
                         if (uiState.updatableDictionaries.isNotEmpty()) {
                             Text(
                                 text = stringResource(R.string.dictionary_updates_section),
@@ -438,8 +493,8 @@ fun DictionaryView(
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(24.dp),
-                                color = colorScheme.surface,
-                                border = BorderStroke(1.dp, colorScheme.outlineVariant),
+                                color = hoshiSurfaces.group,
+                                border = hoshiContainerBorder(),
                                 tonalElevation = 0.dp,
                             ) {
                                 Column {
@@ -531,8 +586,8 @@ fun DictionaryView(
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(24.dp),
-                            color = colorScheme.surface,
-                            border = BorderStroke(1.dp, colorScheme.outlineVariant),
+                            color = hoshiSurfaces.group,
+                            border = hoshiContainerBorder(),
                             tonalElevation = 0.dp,
                         ) {
                             Column {
@@ -591,6 +646,7 @@ fun DictionaryView(
                                         inactiveContentColor = colorScheme.onSurface,
                                         inactiveBorderColor = colorScheme.outline,
                                     ),
+                                    contentPadding = PaddingValues(horizontal = 0.dp),
                                     icon = {},
                                 ) {
                                     Text(stringResource(type.displayNameRes))
@@ -673,7 +729,11 @@ fun DictionaryView(
                     }
                 }
             }
-            if (uiState.showBlockingProgress || uiState.isImporting || uiState.isUpdating) {
+            if (uiState.showBlockingProgress ||
+                uiState.isImporting ||
+                uiState.isUpdating ||
+                uiState.isInstallingStrokeOrderFont
+            ) {
                 HoshiBlockingProgressOverlay(
                     message = uiState.currentImportMessage?.asString() ?: stringResource(R.string.loading),
                     modifier = Modifier
@@ -688,7 +748,7 @@ fun DictionaryView(
             AlertDialog(
                 onDismissRequest = dictionaryViewModel::consumeErrorMessage,
                 title = { Text(stringResource(R.string.dialog_error_title)) },
-                text = { Text(message.asString()) },
+                text = { Text(message.asString(), modifier = Modifier.verticalScroll(rememberScrollState())) },
                 confirmButton = {
                     TextButton(onClick = dictionaryViewModel::consumeErrorMessage) {
                         Text(stringResource(R.string.action_ok))
@@ -772,6 +832,28 @@ fun DictionaryView(
             },
         )
     }
+    if (showStrokeOrderFontConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showStrokeOrderFontConfirmation = false },
+            title = { Text(stringResource(R.string.dictionary_stroke_order_font_dialog_title)) },
+            text = { Text(stringResource(R.string.dictionary_stroke_order_font_dialog_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showStrokeOrderFontConfirmation = false
+                        dictionaryViewModel.installStrokeOrderFont()
+                    },
+                ) {
+                    Text(stringResource(R.string.action_download))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStrokeOrderFontConfirmation = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
 }
 
 private enum class DictionaryDestination {
@@ -784,6 +866,7 @@ private val DictionaryType.displayNameRes: Int
         DictionaryType.Term -> R.string.dictionary_type_term
         DictionaryType.Frequency -> R.string.dictionary_type_frequency
         DictionaryType.Pitch -> R.string.dictionary_type_pitch
+        DictionaryType.Kanji -> R.string.dictionary_type_kanji
     }
 
 private enum class DictionarySwipeRevealValue {
@@ -854,6 +937,7 @@ private fun DictionaryRow(
                     .clickable(enabled = enabled) { onDelete() },
                 shape = RoundedCornerShape(20.dp),
                 color = colorScheme.error,
+                border = hoshiContainerBorder(),
             ) {
                 Row(
                     modifier = Modifier
@@ -886,8 +970,8 @@ private fun DictionaryRow(
                     onClick = { onRevealChange(false) },
                 ),
             shape = RoundedCornerShape(20.dp),
-            color = colorScheme.surface,
-            border = BorderStroke(1.dp, colorScheme.outlineVariant),
+            color = hoshiSurfaces.group,
+            border = hoshiContainerBorder(),
             tonalElevation = 0.dp,
         ) {
             Row(
@@ -989,23 +1073,7 @@ private fun HoshiSwitch(
 }
 
 @Composable
-private fun hoshiSwitchColors() = SwitchDefaults.colors(
-    checkedThumbColor = Color.White,
-    checkedTrackColor = DictionarySwitchColor,
-    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
-)
-
-@Composable
-private fun HoshiIconBackButton(onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = stringResource(R.string.action_back),
-        )
-    }
-}
+private fun hoshiSwitchColors() = SwitchDefaults.colors()
 
 @Composable
 private fun GroupDivider() {
@@ -1020,7 +1088,8 @@ private fun GroupDivider() {
 private fun DictionarySettingsView(
     settings: DictionarySettings,
     termDictionaries: List<DictionaryInfo>,
-    showScanNonJapaneseText: Boolean,
+    frequencyDictionaries: List<DictionaryInfo>,
+    @androidx.annotation.StringRes scanOtherLanguageTextLabelRes: Int?,
     onSettingsChange: ((DictionarySettings) -> DictionarySettings) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1044,37 +1113,28 @@ private fun DictionarySettingsView(
         )
         return
     }
-    BackHandler(onBack = onClose)
     val colorScheme = MaterialTheme.colorScheme
-    Scaffold(
+    SettingsDetailScaffold(
+        state = SettingsLoadState.Loaded(settings),
+        title = stringResource(R.string.settings_title),
+        onClose = onClose,
         modifier = modifier.fillMaxSize(),
-        containerColor = colorScheme.background,
-        topBar = {
-            CenterAlignedTopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colorScheme.background,
-                    scrolledContainerColor = colorScheme.background,
-                    titleContentColor = colorScheme.onBackground,
-                    navigationIconContentColor = colorScheme.onBackground,
-                ),
-                title = { Text(stringResource(R.string.settings_title)) },
-                navigationIcon = { HoshiIconBackButton(onClose) },
-            )
-        },
-    ) { innerPadding ->
+        containerColor = hoshiSurfaces.page,
+        contentColor = colorScheme.onBackground,
+    ) { innerPadding, settings ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colorScheme.background)
+                .background(hoshiSurfaces.page)
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
         ) {
             item {
                 SectionLabel(stringResource(R.string.dictionary_settings_lookup))
                 SettingsGroup {
-                    if (showScanNonJapaneseText) {
+                    if (scanOtherLanguageTextLabelRes != null) {
                         ToggleRow(
-                            stringResource(R.string.dictionary_scan_non_japanese),
+                            stringResource(scanOtherLanguageTextLabelRes),
                             settings.scanNonJapaneseText,
                         ) {
                             onSettingsChange { current -> current.copy(scanNonJapaneseText = it) }
@@ -1105,6 +1165,66 @@ private fun DictionarySettingsView(
                         },
                         canDecrease = settings.scanLength > DictionarySettings.MIN_SCAN_LENGTH,
                         canIncrease = settings.scanLength < DictionarySettings.MAX_SCAN_LENGTH,
+                    )
+                    GroupDivider()
+                    var orderMenuExpanded by remember { mutableStateOf(false) }
+                    val enabledTitles = frequencyDictionaries.filter { it.isEnabled }.map { it.index.title }
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        headlineContent = { Text(stringResource(R.string.dictionary_frequency_sort_order)) },
+                        trailingContent = {
+                            Box {
+                                TextButton(onClick = { orderMenuExpanded = true }) {
+                                    Text(stringResource(settings.frequencySortOrder.labelRes))
+                                }
+                                DropdownMenu(expanded = orderMenuExpanded, onDismissRequest = { orderMenuExpanded = false }) {
+                                    FrequencySortOrder.entries.forEach { order ->
+                                        DropdownMenuItem(text = { Text(stringResource(order.labelRes)) }, onClick = {
+                                            orderMenuExpanded = false
+                                            onSettingsChange { it.withFrequencySortOrder(order, enabledTitles) }
+                                        })
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    if (settings.frequencySortOrder.usesDictionary && enabledTitles.isNotEmpty()) {
+                        GroupDivider()
+                        var dictionaryMenuExpanded by remember { mutableStateOf(false) }
+                        ListItem(
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            headlineContent = { Text(stringResource(R.string.dictionary_frequency_dictionary)) },
+                            trailingContent = {
+                                Box {
+                                    TextButton(onClick = { dictionaryMenuExpanded = true }) {
+                                        Text(settings.frequencySortDictionary)
+                                    }
+                                    DropdownMenu(expanded = dictionaryMenuExpanded, onDismissRequest = { dictionaryMenuExpanded = false }) {
+                                        enabledTitles.forEach { title ->
+                                            DropdownMenuItem(text = { Text(title) }, onClick = {
+                                                dictionaryMenuExpanded = false
+                                                onSettingsChange { it.copy(frequencySortDictionary = title) }
+                                            })
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+                SectionLabel(stringResource(R.string.dictionary_settings_search_text))
+                SettingsGroup {
+                    StepperRow(
+                        title = stringResource(R.string.dictionary_text_size),
+                        value = settings.searchTextSize,
+                        onDecrease = {
+                            onSettingsChange { it.copy(searchTextSize = it.searchTextSize - 1) }
+                        },
+                        onIncrease = {
+                            onSettingsChange { it.copy(searchTextSize = it.searchTextSize + 1) }
+                        },
+                        canDecrease = settings.searchTextSize > DictionarySettings.MIN_SEARCH_TEXT_SIZE,
+                        canIncrease = settings.searchTextSize < DictionarySettings.MAX_SEARCH_TEXT_SIZE,
                     )
                 }
                 SectionLabel(stringResource(R.string.dictionary_settings_import))
@@ -1197,15 +1317,15 @@ private fun CollapsedDictionariesView(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onClose)
     val colorScheme = MaterialTheme.colorScheme
     SettingsDetailScaffold(
+        state = SettingsLoadState.Loaded(dictionaries to collapsedDictionaries),
         title = stringResource(R.string.dictionary_collapse_dictionaries),
         onClose = onClose,
         modifier = modifier.fillMaxSize(),
-        containerColor = colorScheme.background,
+        containerColor = hoshiSurfaces.page,
         contentColor = colorScheme.onBackground,
-    ) { innerPadding ->
+    ) { innerPadding, (dictionaries, collapsedDictionaries) ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -1255,7 +1375,7 @@ private fun CollapsedDictionariesView(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DictionaryCustomCssView(
+internal fun DictionaryCustomCssView(
     settings: DictionarySettings,
     termDictionaries: List<DictionaryInfo>,
     fontManager: ReaderFontManager,
@@ -1263,64 +1383,83 @@ private fun DictionaryCustomCssView(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onClose)
     val colorScheme = MaterialTheme.colorScheme
-    val fontNames = remember(fontManager) { fontManager.allFontNames() }
+    val fontLibraryState by fontManager.libraryState.collectAsStateWithLifecycle()
+    val fontNames = remember(fontManager, fontLibraryState.revision) { fontManager.allFontNames() }
     var fontMenuExpanded by remember { mutableStateOf(false) }
     var selectorMenuExpanded by remember { mutableStateOf(false) }
-    var cssFieldValue by remember {
-        mutableStateOf(
-            TextFieldValue(
-                text = settings.customCSS,
-                selection = TextRange(settings.customCSS.length),
-            ),
+    var customCssResetState by remember { mutableStateOf(DictionaryCustomCssResetState()) }
+    val cssScrollState = rememberScrollState()
+    val cssFieldState = rememberSyncedTextFieldState(
+        value = settings.customCSS,
+        onValueChange = { css -> onSettingsChange { it.copy(customCSS = css) } },
+        scrollState = cssScrollState,
+    )
+
+    fun dispatchCustomCssReset(action: DictionaryCustomCssResetAction) {
+        val nextState = dictionaryCustomCssResetStateAfter(customCssResetState, action)
+        customCssResetState = nextState
+        if (!nextState.shouldClearCss) return
+
+        customCssResetState = nextState.copy(shouldClearCss = false)
+        cssFieldState.clearText()
+    }
+
+    if (customCssResetState.isConfirmationVisible) {
+        AlertDialog(
+            onDismissRequest = {
+                dispatchCustomCssReset(DictionaryCustomCssResetAction.Dismiss)
+            },
+            title = { Text(stringResource(R.string.dictionary_custom_css_reset_title)) },
+            text = { Text(stringResource(R.string.dictionary_custom_css_reset_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        dispatchCustomCssReset(DictionaryCustomCssResetAction.Confirm)
+                    },
+                ) {
+                    Text(stringResource(R.string.action_reset))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        dispatchCustomCssReset(DictionaryCustomCssResetAction.Dismiss)
+                    },
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
         )
     }
 
-    LaunchedEffect(settings.customCSS) {
-        if (settings.customCSS != cssFieldValue.text) {
-            cssFieldValue = TextFieldValue(
-                text = settings.customCSS,
-                selection = TextRange(settings.customCSS.length),
-            )
-        }
-    }
-
-    fun insertCssText(text: String) {
-        val nextValue = insertCustomCssText(cssFieldValue, text)
-        cssFieldValue = nextValue
-        onSettingsChange { it.copy(customCSS = nextValue.text) }
-    }
-
-    Scaffold(
+    SettingsDetailScaffold(
+        state = SettingsLoadState.Loaded(settings),
+        title = stringResource(R.string.dictionary_custom_css),
+        onClose = onClose,
         modifier = modifier.fillMaxSize(),
-        containerColor = colorScheme.background,
-        topBar = {
-            CenterAlignedTopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colorScheme.background,
-                    scrolledContainerColor = colorScheme.background,
-                    titleContentColor = colorScheme.onBackground,
-                    navigationIconContentColor = colorScheme.onBackground,
-                ),
-                title = { Text(stringResource(R.string.dictionary_custom_css)) },
-                navigationIcon = { HoshiIconBackButton(onClose) },
-                actions = {
-                    TextButton(onClick = { onSettingsChange { it.copy(customCSS = "") } }) {
-                        Text(stringResource(R.string.action_reset))
-                    }
+        containerColor = hoshiSurfaces.page,
+        contentColor = colorScheme.onBackground,
+        actions = {
+            TextButton(
+                onClick = {
+                    dispatchCustomCssReset(DictionaryCustomCssResetAction.RequestConfirmation)
                 },
-            )
+            ) {
+                Text(stringResource(R.string.action_reset))
+            }
         },
-    ) { innerPadding ->
+    ) { innerPadding, _ ->
         Surface(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
                 .padding(16.dp),
             shape = RoundedCornerShape(18.dp),
-            color = colorScheme.surface,
-            border = BorderStroke(1.dp, colorScheme.outlineVariant),
+            color = hoshiSurfaces.group,
+            border = hoshiContainerBorder(),
             tonalElevation = 0.dp,
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -1350,7 +1489,7 @@ private fun DictionaryCustomCssView(
                                     text = { Text(fontName) },
                                     onClick = {
                                         fontMenuExpanded = false
-                                        insertCssText(
+                                        cssFieldState.insertCustomCssText(
                                             fontFamilyCssDeclaration(fontManager.cssFontName(fontName)),
                                         )
                                     },
@@ -1381,7 +1520,7 @@ private fun DictionaryCustomCssView(
                                     text = { Text(title) },
                                     onClick = {
                                         selectorMenuExpanded = false
-                                        insertCssText(dictionarySelectorCssSnippet(title))
+                                        cssFieldState.insertCustomCssText(dictionarySelectorCssSnippet(title))
                                     },
                                 )
                             }
@@ -1390,11 +1529,8 @@ private fun DictionaryCustomCssView(
                 }
                 HorizontalDivider(color = colorScheme.outlineVariant)
                 BasicTextField(
-                    value = cssFieldValue,
-                    onValueChange = { value ->
-                        cssFieldValue = value
-                        onSettingsChange { it.copy(customCSS = value.text) }
-                    },
+                    state = cssFieldState,
+                    scrollState = cssScrollState,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colorScheme.onSurface),
                     cursorBrush = hoshiTextFieldCursorBrush(colorScheme.onSurface),
                     modifier = Modifier
@@ -1406,18 +1542,12 @@ private fun DictionaryCustomCssView(
     }
 }
 
-internal fun insertCustomCssText(
-    value: TextFieldValue,
-    insertedText: String,
-): TextFieldValue {
-    val start = value.selection.min.coerceIn(0, value.text.length)
-    val end = value.selection.max.coerceIn(start, value.text.length)
-    val nextText = buildString {
-        append(value.text.substring(0, start))
-        append(insertedText)
-        append(value.text.substring(end))
+internal fun TextFieldState.insertCustomCssText(insertedText: String) {
+    edit {
+        val start = selection.min
+        replace(start, selection.max, insertedText)
+        selection = TextRange(start + insertedText.length)
     }
-    return TextFieldValue(nextText, selection = TextRange(start + insertedText.length))
 }
 
 internal fun dictionarySelectorCssSnippet(dictionaryTitle: String): String =
@@ -1454,8 +1584,8 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = hoshiSurfaces.group,
+        border = hoshiContainerBorder(),
         tonalElevation = 0.dp,
     ) {
         Column(content = content)
@@ -1487,7 +1617,8 @@ private fun StepperRow(
                 )
                 Surface(
                     shape = RoundedCornerShape(24.dp),
-                    color = colorScheme.surfaceVariant,
+                    color = hoshiSurfaces.nested,
+                    border = hoshiContainerBorder(),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = onDecrease, enabled = canDecrease) {

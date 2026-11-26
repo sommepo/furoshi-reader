@@ -4,12 +4,21 @@
         name="anki_media"
         path="anki-media/" />
     <cache-path
+        name="tts_exports"
+        path="tts/export/" />
+    <cache-path
         name="reader_images"
         path="reader-images/" />
+    <cache-path
+        name="sasayaki_subtitles"
+        path="sasayaki-subtitles/" />
     <files-path
         name="files"
         path="." />
     <external-files-path
         name="update_downloads"
         path="Download/" />
+    <cache-path
+        name="diagnostics_exports"
+        path="diagnostics-exports/" />
 </paths>

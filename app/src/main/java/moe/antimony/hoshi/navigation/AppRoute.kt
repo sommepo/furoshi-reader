@@ -2,6 +2,7 @@ package moe.antimony.hoshi.navigation
 
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
+import moe.antimony.hoshi.features.diagnostics.DiagnosticsRecordKind
 
 @Serializable
 sealed interface AppRoute : NavKey {
@@ -24,12 +25,27 @@ sealed interface AppRoute : NavKey {
     data object StatisticsRoute : AppRoute
 
     @Serializable
+    data object StatisticsSettingsRoute : AppRoute
+
+    @Serializable
+    data class StatisticsBookRoute(val folder: String) : AppRoute
+
+    @Serializable
     data object SettingsRoute : AppRoute
 
     @Serializable
     data class SettingsDetailRoute(
         val section: SettingsDetailSection,
     ) : AppRoute
+
+    @Serializable
+    data class DiagnosticsRecordsRoute(val kind: DiagnosticsRecordKind) : AppRoute
+
+    @Serializable
+    data object SyncSettingsRoute : AppRoute
+
+    @Serializable
+    data object SyncQueueRoute : AppRoute
 
     @Serializable
     data class AnkiCardFormatRoute(
@@ -40,6 +56,18 @@ sealed interface AppRoute : NavKey {
     data object AnkiAdvancedRoute : AppRoute
 
     @Serializable
+    data object TtsSettingsRoute : AppRoute
+
+    @Serializable
+    data object TtsVoiceSettingsRoute : AppRoute
+
+    @Serializable
+    data object TtsReplacementsSettingsRoute : AppRoute
+
+    @Serializable
+    data object TtsReadingSettingsRoute : AppRoute
+
+    @Serializable
     data class ReaderRoute(
         val bookId: String,
         /** Whole-book character offset to open at instead of the saved bookmark. */
@@ -47,6 +75,7 @@ sealed interface AppRoute : NavKey {
         /** Opens in Audiobook mode without changing the saved view mode. */
         val audiobook: Boolean = false,
         val autoplay: Boolean = false,
+        val skipSyncOnOpen: Boolean = false,
     ) : AppRoute
 }
 
@@ -55,9 +84,12 @@ enum class SettingsDetailSection {
     Dictionaries,
     Anki,
     Profiles,
+    Display,
     Appearance,
     Behavior,
     Advanced,
     Diagnostics,
     About,
+    Dependencies,
+    Acknowledgements,
 }

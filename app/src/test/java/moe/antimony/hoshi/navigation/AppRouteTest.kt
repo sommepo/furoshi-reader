@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.navigation
 
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.Serializable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -19,6 +21,8 @@ class AppRouteTest {
             "GrammarRoute",
             "DictionaryRoute",
             "StatisticsRoute",
+            "StatisticsSettingsRoute",
+            "StatisticsBookRoute",
             "SettingsRoute",
             "SettingsDetailRoute",
             "AnkiCardFormatRoute",
@@ -43,11 +47,24 @@ class AppRouteTest {
             Int::class.javaObjectType,
             Boolean::class.javaPrimitiveType!!,
             Boolean::class.javaPrimitiveType!!,
+            Boolean::class.javaPrimitiveType!!,
         )
         assertEquals(
-            AppRoute.ReaderRoute("book", startCharacter = null, audiobook = false, autoplay = false),
+            AppRoute.ReaderRoute("book", startCharacter = null, audiobook = false, autoplay = false, skipSyncOnOpen = false),
             AppRoute.ReaderRoute("book"),
         )
+    }
+
+    @Test
+    fun readerRoutesPreserveCloudDownloadSyncStateAndReadOlderRoutes() {
+        val downloaded = AppRoute.ReaderRoute("book-a", skipSyncOnOpen = true)
+        assertEquals(downloaded, Json.decodeFromString<AppRoute.ReaderRoute>(Json.encodeToString(downloaded)))
+        assertEquals(AppRoute.ReaderRoute("book-a"), Json.decodeFromString<AppRoute.ReaderRoute>("""{"bookId":"book-a"}"""))
+    }
+
+    @Test
+    fun statisticsBookRoutesCarryTheStableFolder() {
+        assertRouteConstructor("StatisticsBookRoute", String::class.java)
     }
 
     @Test
@@ -77,11 +94,14 @@ class AppRouteTest {
                 "Dictionaries",
                 "Anki",
                 "Profiles",
+                "Display",
                 "Appearance",
                 "Behavior",
                 "Advanced",
                 "Diagnostics",
                 "About",
+                "Dependencies",
+                "Acknowledgements",
             ),
             sectionClass.enumConstants.orEmpty().map { (it as Enum<*>).name },
         )

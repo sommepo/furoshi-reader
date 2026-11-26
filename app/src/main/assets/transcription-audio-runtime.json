@@ -1,0 +1,29 @@
+{
+  "sourceSha256": "0358d9ef8bd3f7b30d56227902c849465308eb2ed4838077fe63229368449dc7",
+  "files": {
+    "arm64-v8a": [
+      {
+        "name": "arm64-v8a-ef1d1d4317d34780a3984f0155f428cccfec5c05ad11002d726130427dbb38d7-libhoshiaudio_jni.so",
+        "bytes": 1858736,
+        "sha256": "ef1d1d4317d34780a3984f0155f428cccfec5c05ad11002d726130427dbb38d7",
+        "url": "https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/download/transcription-audio-2fc66bba9e005bef/arm64-v8a-ef1d1d4317d34780a3984f0155f428cccfec5c05ad11002d726130427dbb38d7-libhoshiaudio_jni.so"
+      }
+    ],
+    "armeabi-v7a": [
+      {
+        "name": "armeabi-v7a-beaf2e9159ef28d105cbf1844cb819ef1017cfdae0d392a15739a3d01fc0e94a-libhoshiaudio_jni.so",
+        "bytes": 1555940,
+        "sha256": "beaf2e9159ef28d105cbf1844cb819ef1017cfdae0d392a15739a3d01fc0e94a",
+        "url": "https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/download/transcription-audio-2fc66bba9e005bef/armeabi-v7a-beaf2e9159ef28d105cbf1844cb819ef1017cfdae0d392a15739a3d01fc0e94a-libhoshiaudio_jni.so"
+      }
+    ],
+    "x86_64": [
+      {
+        "name": "x86_64-ebd032ff9b67a84de18b0e6b95f0dcaa1a040c323d2cc08227a03edbe6c374c5-libhoshiaudio_jni.so",
+        "bytes": 1926952,
+        "sha256": "ebd032ff9b67a84de18b0e6b95f0dcaa1a040c323d2cc08227a03edbe6c374c5",
+        "url": "https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/download/transcription-audio-2fc66bba9e005bef/x86_64-ebd032ff9b67a84de18b0e6b95f0dcaa1a040c323d2cc08227a03edbe6c374c5-libhoshiaudio_jni.so"
+      }
+    ]
+  }
+}

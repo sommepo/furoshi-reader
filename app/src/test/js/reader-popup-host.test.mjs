@@ -45,8 +45,8 @@ class FakeElement {
         this.eventListeners.set(type, listeners);
     }
 
-    dispatchEvent(type) {
-        (this.eventListeners.get(type) ?? []).forEach((listener) => listener());
+    dispatchEvent(type, event = { preventDefault() {}, stopPropagation() {} }) {
+        (this.eventListeners.get(type) ?? []).forEach((listener) => listener(event));
     }
 
     getClientRects() {
@@ -138,11 +138,13 @@ function popupHost(options = {}) {
         document,
         window,
         host: window.hoshiReaderPopupHost,
-        dispatchMessage: (data) => {
+        dispatchMessage: (data, source = document.querySelectorAll('.hoshi-reader-popup-shell')
+            .find(shell => shell.dataset.popupId === data.popupId)
+            ?.querySelector('.hoshi-reader-popup-iframe')?.contentWindow) => {
             messageListeners.forEach((listener) => listener({
                 origin: 'https://appassets.androidplatform.net',
                 data,
-                source: {},
+                source,
             }));
         },
         dispatchWindowEvent: (type, event) => {
@@ -285,6 +287,37 @@ test('public navigation helpers forward messages to the active iframe', () => {
     ]);
 });
 
+test('term navigation targets only the top popup iframe', () => {
+    const scene = popupHost();
+    scene.host.renderStack({
+        popups: [
+            rootPopupPayload(),
+            {
+                ...rootPopupPayload(),
+                id: 'child',
+                frame: { left: 20, top: 20, width: 200, height: 180 },
+            },
+        ],
+    });
+    const [rootShell, childShell] = scene.document.getElementById('hoshi-reader-popup-layer').children;
+    const rootMessages = [];
+    const childMessages = [];
+    rootShell.querySelector('.hoshi-reader-popup-iframe').contentWindow.postMessage = (message) => rootMessages.push(message);
+    childShell.querySelector('.hoshi-reader-popup-iframe').contentWindow.postMessage = (message) => childMessages.push(message);
+
+    scene.host.navigateTopTerm('next');
+    scene.host.navigateTopTerm('previous');
+
+    assert.deepEqual(rootMessages, []);
+    assert.deepEqual(
+        childMessages.map((message) => JSON.parse(JSON.stringify(message))),
+        [
+            { type: 'navigateTerm', direction: 'next' },
+            { type: 'navigateTerm', direction: 'previous' },
+        ],
+    );
+});
+
 test('outside pointer dismissal is opt-in for process text iframe host', () => {
     const scene = popupHost();
     const nativeMessages = [];
@@ -325,6 +358,96 @@ test('process text iframe host outside pointer dismisses the top popup', () => {
 
     assert.deepEqual(nativeMessages, [
         { name: 'swipeDismiss', popupId: 'child' },
+    ]);
+});
+
+test('iframe render messages forward only non-null source text', () => {
+    for (const sourceText of ['前𠮟る後', '', null, undefined]) {
+        const scene = popupHost();
+        scene.host.renderStack({ popups: [{ ...rootPopupPayload(), sourceText, sourceSentenceOffset: 0 }] });
+        const iframe = scene.document.getElementById('hoshi-reader-popup-layer').children[0].querySelector('.hoshi-reader-popup-iframe');
+        const messages = [];
+        iframe.contentWindow.postMessage = message => messages.push(message);
+        iframe.dispatchEvent('load');
+        const message = messages.find(message => message.type === 'renderPopup');
+        assert.equal(Object.hasOwn(message, 'sourceText'), sourceText != null);
+        assert.equal(Object.hasOwn(message, 'sourceSentenceOffset'), sourceText != null);
+        if (sourceText != null) {
+            assert.equal(message.sourceText, sourceText);
+            assert.equal(message.sourceSentenceOffset, 0);
+        }
+    }
+});
+
+test('unmatched source submissions replace old entries and subsequent source-only content', () => {
+    const scene = popupHost();
+    const original = { ...rootPopupPayload(), entriesCount: 1, initialEntryJson: '{"expression":"猫"}', contentKey: 'original' };
+    scene.host.renderStack({ popups: [original] });
+    const iframe = scene.document.getElementById('hoshi-reader-popup-layer').children[0].querySelector('.hoshi-reader-popup-iframe');
+    const messages = [];
+    iframe.contentWindow.postMessage = message => messages.push(message);
+    iframe.dispatchEvent('load');
+    for (const sourceText of ['──猫がいる。', '──別の文章。']) {
+        scene.host.renderStack({ popups: [{ ...original, entriesCount: 0, initialEntryJson: null, sourceText, contentKey: sourceText }] });
+    }
+    const renders = messages.filter(message => message.type === 'renderPopup');
+    assert.equal(renders.length, 3);
+    assert.deepEqual(renders.slice(1).map(message => message.sourceText), ['──猫がいる。', '──別の文章。']);
+    assert.equal(renders[2].entriesCount, 0);
+});
+
+test('a root lookup replaces its word in the loaded iframe and dismisses child frames', () => {
+    const { document, host } = popupHost();
+    const root = rootPopupPayload();
+    host.renderStack({ popups: [root, { ...root, id: 'child' }] });
+    const iframes = () => document.querySelectorAll('.hoshi-reader-popup-iframe');
+    const [rootIframe, childIframe] = iframes();
+    assert.notEqual(rootIframe, childIframe);
+    const messages = [];
+    rootIframe.contentWindow.postMessage = message => messages.push(message);
+    rootIframe.dispatchEvent('load');
+    messages.length = 0;
+
+    host.renderStack({ popups: [{ ...root, id: 'next-word' }] });
+    assert.deepEqual(iframes(), [rootIframe]);
+    assert.deepEqual(messages.map(message => message.type), ['resetPopup', 'renderPopup']);
+    assert.equal(messages.at(-1).popupId, 'next-word');
+
+    host.renderStack({ popups: [] });
+    host.renderStack({ popups: [{ ...root, id: 'reopened' }] });
+    assert.deepEqual(iframes(), [rootIframe]);
+    assert.equal(messages.at(-1).popupId, 'reopened');
+});
+
+test('only the current popup and its iframe can update readiness or call native services', () => {
+    const { document, window, host, dispatchMessage } = popupHost();
+    const nativeMessages = [];
+    window.HoshiReaderPopup = { postMessage: message => nativeMessages.push(JSON.parse(message)) };
+    const root = rootPopupPayload();
+    host.renderStack({ popups: [root] });
+    const oldSource = document.querySelectorAll('.hoshi-reader-popup-iframe')[0].contentWindow;
+    host.renderStack({ popups: [{ ...root, id: 'next-word' }] });
+    const shell = document.querySelectorAll('.hoshi-reader-popup-shell')
+        .find(item => item.dataset.popupId === 'next-word');
+    const source = shell.querySelector('.hoshi-reader-popup-iframe').contentWindow;
+    const ready = { source: 'hoshi-popup-iframe', name: 'contentReady', popupId: 'next-word' };
+    dispatchMessage({ ...ready, popupId: 'root', name: 'openLink' }, oldSource);
+    dispatchMessage({ ...ready, popupId: 'root' }, oldSource);
+    dispatchMessage({ ...ready, popupId: null }, source);
+    dispatchMessage(ready, {});
+    assert.equal(shell.dataset.contentReady, 'false');
+    assert.deepEqual(nativeMessages, []);
+
+    dispatchMessage(ready, source);
+    assert.equal(shell.dataset.contentReady, 'true');
+    assert.deepEqual(nativeMessages.map(message => message.popupId), ['next-word']);
+
+    const replies = [];
+    source.postMessage = message => replies.push(message);
+    host.resolveMessage('root', '1', 'old');
+    host.resolveMessage('next-word', '2', 'current');
+    assert.deepEqual(JSON.parse(JSON.stringify(replies)), [
+        { type: 'reply', popupId: 'next-word', id: '2', body: 'current' },
     ]);
 });
 
@@ -503,6 +626,24 @@ test('reader highlight updates can omit initial entry without replacing iframe c
             },
         ],
     );
+});
+
+test('the iframe gets one reveal notification when both content and highlight are ready', () => {
+    const scene = popupHost();
+    const popups = [rootPopupPayload()];
+    scene.host.renderStack({ popups, rootHighlight: { popupId: 'root', pending: true } });
+    const iframe = scene.document.getElementById('hoshi-reader-popup-layer').querySelector('.hoshi-reader-popup-iframe');
+    const messages = [];
+    iframe.contentWindow.postMessage = message => messages.push(message);
+    iframe.dispatchEvent('load');
+    const reveals = () => messages.filter(message => message.type === 'popupRevealed').map(message => message.popupId);
+
+    scene.dispatchMessage({ source: 'hoshi-popup-iframe', name: 'contentReady', popupId: 'root' });
+    assert.deepEqual(reveals(), []);
+
+    scene.host.renderStack({ popups, rootHighlight: { popupId: 'root', pending: false } });
+    scene.dispatchMessage({ source: 'hoshi-popup-iframe', name: 'contentReady', popupId: 'root' });
+    assert.deepEqual(reveals(), ['root']);
 });
 
 test('non e-ink root lookup highlight keeps the filled selection rectangle', () => {
@@ -821,4 +962,56 @@ test('horizontal e-ink sasayaki line follows the ruby-aware height for the whole
     assert.equal(sasayakiHighlights[0].style.top, '42.5px');
     assert.equal(sasayakiHighlights[0].style.width, '32px');
     assert.equal(sasayakiHighlights[0].style.height, '1.5px');
+});
+
+test('TTS popup controls are visible without an audiobook and dispatch only TTS actions', () => {
+    const { host, document, window } = popupHost();
+    const messages = [];
+    window.HoshiReaderPopup = { postMessage: value => messages.push(JSON.parse(value)) };
+    const payload = { ...rootPopupPayload(), sasayakiVisible: false, ttsVisible: true, ttsIsPlaying: false, ttsWasPaused: true };
+    host.renderStack({ popups: [payload] });
+    const bar = document.querySelectorAll('.hoshi-reader-popup-sasayaki-bar')[0];
+    assert.ok(bar);
+    assert.equal(bar.children.length, 3);
+    assert.match(bar.children[1].style['--icon-url'], /pause.svg/);
+    bar.children.forEach(button => button.dispatchEvent('click'));
+    assert.deepEqual(messages.map(m => m.name), ['ttsReplaySentence', 'ttsTogglePlayback', 'ttsPlayForward']);
+    host.renderStack({ popups: [{ ...payload, ttsWasPaused: false }] });
+    assert.match(document.querySelectorAll('.hoshi-reader-popup-sasayaki-bar')[0].children[1].style['--icon-url'], /play_arrow.svg/);
+});
+
+test('continuous reader clips source highlight layers without clipping popup frames', () => {
+    const scene = popupHost();
+    scene.window.innerWidth = 400;
+    scene.window.innerHeight = 800;
+    scene.window.hoshiReader = { contentViewport: () => ({ left: 40, top: 80, right: 360, bottom: 720 }) };
+    scene.document.documentElement.style['--hoshi-reader-eink-mode'] = '1';
+    scene.host.renderStack({
+        popups: [rootPopupPayload()],
+        rootHighlight: { popupId: 'root', pending: false, rects: [{ x: 20, y: 60, width: 360, height: 700 }] },
+    });
+    scene.dispatchMessage({ source: 'hoshi-popup-iframe', name: 'contentReady', popupId: 'root' });
+    scene.host.renderSasayakiHighlight({
+        eInkMode: true, verticalWriting: true, rects: [{ x: 20, y: 60, width: 360, height: 700 }],
+    });
+    const layer = scene.document.getElementById('hoshi-reader-popup-layer');
+    assert.equal(layer.querySelector('.hoshi-reader-selection-highlight-layer').style.clipPath, 'inset(80px 40px 80px 40px)');
+    assert.equal(layer.querySelector('.hoshi-reader-sasayaki-highlight-layer').style.clipPath, 'inset(80px 40px 80px 40px)');
+    assert.equal(layer.querySelector('.hoshi-reader-popup-shell').style.left, '0px');
+    assert.equal(layer.querySelector('.hoshi-reader-popup-shell').style.clipPath, undefined);
+});
+
+test('theme changes reach a retained iframe without replacing results or history', () => {
+    const scene = popupHost();
+    const payload = {...rootPopupPayload(), entriesCount: 1, initialEntryJson: '{"expression":"食べる"}', darkMode: false, eInkMode: false};
+    scene.host.renderStack({popups: [payload]});
+    const iframe = scene.document.getElementById('hoshi-reader-popup-layer').children[0].querySelector('.hoshi-reader-popup-iframe');
+    const messages = [];
+    iframe.contentWindow.postMessage = message => messages.push(message);
+    iframe.dispatchEvent('load');
+    assert.equal(messages[0].type, 'setPopupTheme');
+    messages.length = 0;
+    scene.host.renderStack({popups: [{...payload, darkMode: true, eInkMode: true, backCount: 2}]});
+    assert.deepEqual(JSON.parse(JSON.stringify(messages)), [{type: 'setPopupTheme', darkMode: true, eInkMode: true}]);
+    assert.equal(scene.document.getElementById('hoshi-reader-popup-layer').children[0].querySelector('.hoshi-reader-popup-iframe'), iframe);
 });

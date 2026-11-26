@@ -15,11 +15,15 @@ data class Bookmark(
     val lastModified: Double? = null,
 )
 
+internal val Bookmark.hasReadingProgress: Boolean
+    get() = chapterIndex > 0 || progress > 0 || characterCount > 0
+
 @Serializable
 data class BookInfo(
     val characterCount: Int,
     val chapterInfo: Map<String, ChapterInfo>,
     val images: List<String>? = null,
+    val readerFactsVersion: Int? = null,
 ) {
     @Serializable
     data class ChapterInfo(
@@ -33,14 +37,18 @@ data class BookInfo(
 @Serializable
 data class BookMetadata(
     val id: String,
-    val title: String?,
-    val cover: String?,
-    val folder: String?,
+    val title: String? = null,
+    val cover: String? = null,
+    val folder: String? = null,
     val lastAccess: Double,
     val renamedTitle: String? = null,
     val epub: String? = null,
     val profileId: String? = null,
     val bookLanguage: String? = null,
+    val author: String? = null,
+    val modified: Long? = null,
+    val characterCount: Int? = null,
+    val shelves: Map<String, moe.antimony.hoshi.features.sync.Timestamped<Boolean>>? = null,
 ) {
     val displayTitle: String
         get() = renamedTitle?.takeIf { it.isNotBlank() } ?: title.orEmpty()
@@ -59,6 +67,12 @@ data class BookEntry(
     val displayTitle: String
         get() = metadata.displayTitle.ifBlank { root.name }
 }
+
+data class BookReadingState(
+    val progress: Double = 0.0,
+    val canMarkRead: Boolean = false,
+    val canMarkUnread: Boolean = false,
+)
 
 enum class BookSortOption {
     Recent,

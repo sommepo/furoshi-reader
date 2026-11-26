@@ -85,7 +85,6 @@ internal suspend fun SasayakiSidecarRepository.attachSasayakiCompanions(
         val match = SasayakiMatcher.match(
             book = book,
             cues = SasayakiParser.parseCues(readSubtitle()),
-            searchWindow = DefaultSearchWindow,
         )
         saveSasayakiMatch(bookRoot, match)
     }

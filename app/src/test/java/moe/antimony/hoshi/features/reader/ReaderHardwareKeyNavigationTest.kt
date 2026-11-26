@@ -8,6 +8,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReaderHardwareKeyNavigationTest {
+    @Test fun ttsNavigationRequiresTheSharedAudioPreferenceAndAStartedBookSession() {
+        val settings = ReaderSettings(volumeKeysTurnPages = true, volumeKeysSeekSasayaki = true)
+        assertEquals(ReaderHardwareKeyAction.ReaderNavigation(ReaderNavigationDirection.Forward),
+            ttsKey(settings, started = false).action)
+        assertEquals(ReaderHardwareKeyAction.ReaderNavigation(ReaderNavigationDirection.Forward),
+            ttsKey(settings.copy(volumeKeysSeekSasayaki = false)).action)
+        assertFalse(ttsKey(ReaderSettings(volumeKeysSeekSasayaki = true), started = false).consumed)
+        assertFalse(ttsKey(ReaderSettings()).consumed)
+        assertEquals(ReaderHardwareKeyAction.TtsSentenceNavigation(ReaderNavigationDirection.Forward),
+            ttsKey(settings).action)
+    }
+
+    @Test fun ttsVolumeNavigationUsesSharedPriorityDirectionsRepeatAndKeyUpRules() {
+        val settings = ReaderSettings(volumeKeysTurnPages = true, volumeKeysSeekSasayaki = true,
+            volumeKeysNavigatePopupTerms = true)
+        assertEquals(ReaderHardwareKeyAction.PopupTermNavigation(PopupTermNavigationDirection.Next),
+            ttsKey(settings, popup = true).action)
+        assertEquals(ReaderHardwareKeyAction.SasayakiSeekForward,
+            ttsKey(settings, audiobook = true).action)
+        assertEquals(ReaderHardwareKeyAction.TtsSentenceNavigation(ReaderNavigationDirection.Backward),
+            ttsKey(settings, code = KeyEvent.KEYCODE_VOLUME_UP).action)
+        assertEquals(ReaderHardwareKeyAction.TtsSentenceNavigation(ReaderNavigationDirection.Forward),
+            ttsKey(settings.copy(reverseVolumeKeyDirection = true), code = KeyEvent.KEYCODE_VOLUME_UP).action)
+        assertEquals(ReaderHardwareKeyAction.TtsSentenceNavigation(ReaderNavigationDirection.Backward),
+            ttsKey(settings.copy(reverseVolumeKeyDirection = true)).action)
+        assertEquals(ReaderHardwareKeyAction.TtsSentenceNavigation(ReaderNavigationDirection.Forward),
+            ttsKey(settings, repeat = 4).action)
+        val released = ttsKey(settings, action = KeyEvent.ACTION_UP)
+        assertTrue(released.consumed)
+        assertNull(released.action)
+    }
+
+    private fun ttsKey(settings: ReaderSettings, started: Boolean = true, popup: Boolean = false,
+        audiobook: Boolean = false, code: Int = KeyEvent.KEYCODE_VOLUME_DOWN,
+        action: Int = KeyEvent.ACTION_DOWN, repeat: Int = 0) = readerHardwareKeyEventForKeyEvent(
+        code, action, repeat, settings, sasayakiEnabled = audiobook, hasSasayakiAudio = audiobook,
+        hasLookupPopup = popup, hasStartedTts = started)
+
     @Test
     fun pageDownAndPageUpAlwaysMapToReaderNavigation() {
         val settings = ReaderSettings(volumeKeysTurnPages = false, reverseVolumeKeyDirection = true)
@@ -189,6 +227,135 @@ class ReaderHardwareKeyNavigationTest {
                 hasSasayakiAudio = true,
             ),
         )
+    }
+
+    @Test
+    fun popupTermNavigationTakesPriorityOverSasayakiAndPageTurns() {
+        val settings = ReaderSettings(
+            volumeKeysTurnPages = true,
+            volumeKeysNavigatePopupTerms = true,
+            volumeKeysSeekSasayaki = true,
+        )
+
+        assertEquals(
+            ReaderHardwareKeyAction.PopupTermNavigation(PopupTermNavigationDirection.Previous),
+            readerHardwareKeyActionForKeyEvent(
+                keyCode = KeyEvent.KEYCODE_VOLUME_UP,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                settings = settings,
+                sasayakiEnabled = true,
+                hasSasayakiAudio = true,
+                hasLookupPopup = true,
+            ),
+        )
+        assertEquals(
+            ReaderHardwareKeyAction.PopupTermNavigation(PopupTermNavigationDirection.Next),
+            readerHardwareKeyActionForKeyEvent(
+                keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                settings = settings,
+                sasayakiEnabled = true,
+                hasSasayakiAudio = true,
+                hasLookupPopup = true,
+            ),
+        )
+    }
+
+    @Test
+    fun popupTermNavigationUsesReverseVolumeDirection() {
+        val settings = ReaderSettings(
+            volumeKeysNavigatePopupTerms = true,
+            reverseVolumeKeyDirection = true,
+        )
+
+        assertEquals(
+            ReaderHardwareKeyAction.PopupTermNavigation(PopupTermNavigationDirection.Next),
+            readerHardwareKeyActionForKeyEvent(
+                keyCode = KeyEvent.KEYCODE_VOLUME_UP,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                settings = settings,
+                sasayakiEnabled = false,
+                hasSasayakiAudio = false,
+                hasLookupPopup = true,
+            ),
+        )
+        assertEquals(
+            ReaderHardwareKeyAction.PopupTermNavigation(PopupTermNavigationDirection.Previous),
+            readerHardwareKeyActionForKeyEvent(
+                keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                settings = settings,
+                sasayakiEnabled = false,
+                hasSasayakiAudio = false,
+                hasLookupPopup = true,
+            ),
+        )
+    }
+
+    @Test
+    fun popupTermNavigationFallsBackWhenDisabledOrNoPopupExists() {
+        val settings = ReaderSettings(
+            volumeKeysTurnPages = true,
+            volumeKeysNavigatePopupTerms = true,
+        )
+
+        assertEquals(
+            ReaderHardwareKeyAction.ReaderNavigation(ReaderNavigationDirection.Forward),
+            readerHardwareKeyActionForKeyEvent(
+                keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                settings = settings,
+                sasayakiEnabled = false,
+                hasSasayakiAudio = false,
+                hasLookupPopup = false,
+            ),
+        )
+        assertEquals(
+            ReaderHardwareKeyAction.ReaderNavigation(ReaderNavigationDirection.Forward),
+            readerHardwareKeyActionForKeyEvent(
+                keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 0,
+                settings = settings.copy(volumeKeysNavigatePopupTerms = false),
+                sasayakiEnabled = false,
+                hasSasayakiAudio = false,
+                hasLookupPopup = true,
+            ),
+        )
+    }
+
+    @Test
+    fun popupTermNavigationRepeatsAndConsumesKeyUpWithoutAction() {
+        val settings = ReaderSettings(volumeKeysNavigatePopupTerms = true)
+
+        assertEquals(
+            ReaderHardwareKeyAction.PopupTermNavigation(PopupTermNavigationDirection.Next),
+            readerHardwareKeyActionForKeyEvent(
+                keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = 3,
+                settings = settings,
+                sasayakiEnabled = false,
+                hasSasayakiAudio = false,
+                hasLookupPopup = true,
+            ),
+        )
+        val keyUp = readerHardwareKeyEventForKeyEvent(
+            keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+            action = KeyEvent.ACTION_UP,
+            repeatCount = 0,
+            settings = settings,
+            sasayakiEnabled = false,
+            hasSasayakiAudio = false,
+            hasLookupPopup = true,
+        )
+        assertTrue(keyUp.consumed)
+        assertNull(keyUp.action)
     }
 
     @Test

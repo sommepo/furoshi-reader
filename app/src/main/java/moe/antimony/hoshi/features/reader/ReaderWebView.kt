@@ -1,5 +1,10 @@
 package moe.antimony.hoshi.features.reader
 
+import moe.antimony.hoshi.features.sync.SyncProvider
+import moe.antimony.hoshi.features.sync.SyncBook
+import moe.antimony.hoshi.features.sync.syncKey
+import moe.antimony.hoshi.features.sync.resolveTtuCharacterPosition
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -9,18 +14,25 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import moe.antimony.hoshi.ui.theme.LocalSystemDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -30,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -40,31 +53,45 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.LocalHoshiUiDependencies
+import moe.antimony.hoshi.features.settings.SettingsContent
+import moe.antimony.hoshi.features.settings.SettingsLoadState
+import moe.antimony.hoshi.features.settings.settingsLoadStates
+import moe.antimony.hoshi.features.sasayaki.SasayakiSettingsUpdate
+import moe.antimony.hoshi.features.tts.*
+import moe.antimony.hoshi.R
+import moe.antimony.hoshi.ui.ErrorDetailsText
+import moe.antimony.hoshi.ui.withErrorDetails
 import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.HighlightColor
-import moe.antimony.hoshi.epub.ReadingStatistics
+import moe.antimony.hoshi.epub.ReadingSessions
 import moe.antimony.hoshi.epub.ReaderHighlight
 import moe.antimony.hoshi.epub.SasayakiMatch
 import moe.antimony.hoshi.epub.SasayakiMatchData
 import moe.antimony.hoshi.epub.SasayakiPlaybackData
-import moe.antimony.hoshi.features.audio.AudioRequestHandler
 import moe.antimony.hoshi.features.audio.AudioSettings
-import moe.antimony.hoshi.features.audio.LocalAudioRepository
+import moe.antimony.hoshi.features.audio.withLocalizedSourceNames
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
 import moe.antimony.hoshi.features.anki.AnkiViewModel
+import moe.antimony.hoshi.features.anki.AnkiOperationErrorDialog
 import moe.antimony.hoshi.features.dictionary.DictionaryImageRequestHandler
+import moe.antimony.hoshi.features.dictionary.lookupOptions
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.features.dictionary.LookupPopupAssets
 import moe.antimony.hoshi.features.dictionary.LookupPopupHtml
@@ -77,6 +104,7 @@ import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
 import moe.antimony.hoshi.features.dictionary.dismissPopupAt
 import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
 import moe.antimony.hoshi.features.dictionary.withLookupPopupVisualOptions
+import moe.antimony.hoshi.features.display.DisplaySettingsSheet
 import moe.antimony.hoshi.features.sasayaki.BookSasayakiPlaybackRepository
 import moe.antimony.hoshi.features.sasayaki.SasayakiAudioRepository
 import moe.antimony.hoshi.features.sasayaki.SasayakiAudiobookInfo
@@ -85,6 +113,10 @@ import moe.antimony.hoshi.features.sasayaki.SasayakiCueRevealSource
 import moe.antimony.hoshi.features.sasayaki.SasayakiPlayer
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.features.sasayaki.SasayakiSheet
+import moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionViewModel
+import moe.antimony.hoshi.features.sasayaki.SasayakiSubtitleExportHost
+import moe.antimony.hoshi.features.sasayaki.SasayakiSubtitleExportViewModel
+import moe.antimony.hoshi.features.sasayaki.rememberSasayakiTranscriptionState
 import moe.antimony.hoshi.features.sasayaki.SasayakiMatchDependencies
 import moe.antimony.hoshi.features.sasayaki.sasayakiDefaultSheetTab
 import moe.antimony.hoshi.features.sasayaki.sasayakiImageHoldMillis
@@ -102,9 +134,12 @@ fun ReaderWebView(
     initialChapterIndex: Int = 0,
     initialProgress: Double = 0.0,
     readerSettings: ReaderSettings = ReaderSettings(),
-    onReaderSettingsChange: (ReaderSettings) -> Unit = {},
+    onReaderSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit = {},
     onReaderKeyEventHandlerChange: (((KeyEvent) -> Boolean)?) -> Unit = {},
-    onSaveBookmark: (chapterIndex: Int, progress: Double, statistics: List<ReadingStatistics>?) -> Unit = { _, _, _ -> },
+    onSaveBookmark: (chapterIndex: Int, progress: Double, statistics: ReadingSessions?) -> Unit = { _, _, _ -> },
+    onSaveStatistics: (ReadingSessions) -> Unit = {},
+    onFlushBookmarkSaves: suspend () -> Unit = {},
+    syncProvider: SyncProvider = SyncProvider.Gdrive,
     onFlushAutoSyncExport: () -> Unit = {},
     onForegroundAutoSyncImport: () -> Unit = {},
     onTextSelected: (ReaderSelectionData) -> Int? = { null },
@@ -113,11 +148,15 @@ fun ReaderWebView(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var bookDeleted by remember(bookRoot) { mutableStateOf(false) }
+    var applyingBookmark by remember(bookRoot) { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     val context = LocalContext.current
     val appContainer = LocalHoshiUiDependencies.current
+    val profileState by appContainer.profileRepository.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val fontManager = appContainer.readerFontManager
+    val fontLibraryState by fontManager.libraryState.collectAsStateWithLifecycle()
     val readerImageResourceBridge = remember(book, fontManager) {
         ReaderWebResourceBridge(book, fontManager)
     }
@@ -128,7 +167,11 @@ fun ReaderWebView(
     val sasayakiPlaybackServiceRuntime = appContainer.sasayakiPlaybackServiceRuntime
     val statisticsDateProvider = appContainer.statisticsDateProvider
     val bookRepository = appContainer.bookRepository
-    var sasayakiSettings by remember { mutableStateOf(SasayakiSettings()) }
+    var sasayakiSettingsState by remember(sasayakiSettingsRepository) {
+        mutableStateOf<SettingsLoadState<SasayakiSettings>>(SettingsLoadState.Loading)
+    }
+    var sasayakiLoadAttempt by remember { mutableIntStateOf(0) }
+    var sasayakiSettings by remember(sasayakiSettingsRepository) { mutableStateOf(SasayakiSettings()) }
     var sasayakiMatchData by remember(bookRoot) { mutableStateOf<SasayakiMatchData?>(null) }
     var sasayakiSheetMatchData by remember(bookRoot) { mutableStateOf<SasayakiMatchData?>(null) }
     var isSasayakiMatchLoaded by remember(bookRoot) { mutableStateOf(bookRoot == null) }
@@ -151,9 +194,12 @@ fun ReaderWebView(
     }
     var sasayakiPlaybackData by remember(bookRoot) { mutableStateOf<SasayakiPlaybackData?>(null) }
     var isSasayakiPlaybackLoaded by remember(bookRoot) { mutableStateOf(bookRoot == null) }
-    LaunchedEffect(bookRoot, bookRepository) {
+    val sasayakiPlaybackRepository = remember(bookRoot, bookRepository) {
+        bookRoot?.let { BookSasayakiPlaybackRepository(it, bookRepository) }
+    }
+    LaunchedEffect(bookRoot, sasayakiPlaybackRepository) {
         isSasayakiPlaybackLoaded = bookRoot == null
-        sasayakiPlaybackData = bookRoot?.let { bookRepository.loadSasayakiPlayback(it) }
+        sasayakiPlaybackData = sasayakiPlaybackRepository?.load()
         isSasayakiPlaybackLoaded = true
     }
     val sasayakiAudioRepository = remember(bookRoot) { bookRoot?.let(::SasayakiAudioRepository) }
@@ -164,16 +210,53 @@ fun ReaderWebView(
         bookCoverFile?.takeIf { it.isFile }
     }
     var sasayakiPlayer by remember { mutableStateOf<SasayakiPlayer?>(null) }
+    val ttsViewModel: TtsViewModel = hiltViewModel()
+    val ttsLifetime: ReaderTtsLifetime = hiltViewModel()
+    val ttsState by ttsViewModel.playback.state.collectAsStateWithLifecycle()
+    val ttsPreferences by ttsViewModel.preferences.collectAsStateWithLifecycle()
+    val ttsEnabled = ttsPreferences?.settings?.enabled == true
+    val ttsBookId = bookRoot?.name ?: book.title
+    ttsLifetime.bookId = ttsBookId
+    val ttsAssociated = (sasayakiPlayer?.playback ?: sasayakiPlaybackData).hasStoredAudioSource() || sasayakiPlayer?.hasAudio == true
+    val ttsAvailable = ttsEnabled && isSasayakiPlaybackLoaded && !ttsAssociated
+    val currentTtsAvailable by rememberUpdatedState(ttsAvailable)
+    val hasStartedTtsSession = ttsAvailable && ttsState.bookId == ttsBookId && ttsState.started
+    var showTts by remember(bookRoot) { mutableStateOf(false) }
+    var ttsSelection by remember(bookRoot) { mutableStateOf<ReaderSelectionData?>(null) }
+    var ankiOperationError by remember(bookRoot) { mutableStateOf<Throwable?>(null) }
+    var ankiSynchronizationWarning by remember(bookRoot) { mutableStateOf<Throwable?>(null) }
+    var pendingSasayakiMatchUpdate by remember(bookRoot) { mutableStateOf<PendingSasayakiMatchUpdate?>(null) }
+    val paragraphPlayback = remember(bookRoot) { ReaderParagraphPlaybackState() }
+    val sasayakiTranscriptionViewModel: SasayakiTranscriptionViewModel = hiltViewModel()
+    val sasayakiSubtitleExportViewModel: SasayakiSubtitleExportViewModel = hiltViewModel()
+    SasayakiSubtitleExportHost(sasayakiSubtitleExportViewModel)
+    val onSasayakiMatchUpdated: (SasayakiMatchData) -> Unit = { data ->
+        sasayakiSheetMatchData = data
+        pendingSasayakiMatchUpdate = PendingSasayakiMatchUpdate(data)
+    }
+    val sasayakiTranscriptionState = rememberSasayakiTranscriptionState(
+        root = bookRoot,
+        audioRepository = sasayakiAudioRepository,
+        playback = sasayakiPlayer?.playback,
+        viewModel = sasayakiTranscriptionViewModel,
+        matchSource = sasayakiSheetMatchData?.source,
+        onMatchUpdated = { data ->
+            sasayakiSheetMatchData = data
+            pendingSasayakiMatchUpdate = PendingSasayakiMatchUpdate(data)
+        },
+    )
+    var lastSasayakiCue by remember(book) { mutableStateOf<PendingSasayakiCue?>(null) }
     var pendingSasayakiCue by remember(book) { mutableStateOf<PendingSasayakiCue?>(null) }
     var pendingSasayakiRestoreCue by remember(book) { mutableStateOf<PendingSasayakiCue?>(null) }
-    var pendingSasayakiTargetMediaRestore by remember(book) {
-        mutableStateOf<PendingSasayakiTargetMediaRestore?>(null)
+    var pendingReaderPlaybackTargetRestore by remember(book) {
+        mutableStateOf<PendingReaderPlaybackTargetRestore?>(null)
     }
     val sasayakiMediaStopJson = remember { Json { ignoreUnknownKeys = true } }
     var sasayakiAutoPageJob by remember(book) { mutableStateOf<Job?>(null) }
     val view = LocalView.current
-    val systemDarkTheme = isSystemInDarkTheme()
+    val systemDarkTheme = LocalSystemDarkTheme.current
     val clampedInitialIndex = initialChapterIndex.coerceIn(0, book.chapters.lastIndex)
+    val pageMeasurementScheduler = remember(book) { ReaderPageMeasurementScheduler() }
     val stateHolder = remember(book) {
         ReaderWebViewStateHolder(
             initialSettings = readerSettings,
@@ -183,7 +266,16 @@ fun ReaderWebView(
             ),
         )
     }
-    LaunchedEffect(readerSettings) {
+    val ttsLookupPause = stateHolder.ttsLookupPause
+    LaunchedEffect(book, ttsBookId, bookCoverFile, isSasayakiPlaybackLoaded, ttsAssociated, ttsEnabled) {
+        if (ttsEnabled && isSasayakiPlaybackLoaded) ttsViewModel.playback.load(ttsBookId, book, ttsAssociated, bookCoverFile)
+        if (!ttsEnabled || ttsAssociated) {
+            showTts = false
+            ttsSelection = null
+            ttsLookupPause.clear()
+        }
+    }
+    LaunchedEffect(stateHolder, readerSettings, stateHolder.showAppearance) {
         stateHolder.syncSettings(readerSettings)
     }
     var dictionarySettings by remember { mutableStateOf(DictionarySettings()) }
@@ -207,9 +299,11 @@ fun ReaderWebView(
             audioSettings = settings
         }
     }
-    LaunchedEffect(sasayakiSettingsRepository) {
-        sasayakiSettingsRepository.settings.collect { settings ->
-            sasayakiSettings = settings
+    LaunchedEffect(sasayakiSettingsRepository, sasayakiLoadAttempt) {
+        sasayakiSettingsState = SettingsLoadState.Loading
+        sasayakiSettingsRepository.settings.settingsLoadStates().collect { state ->
+            sasayakiSettingsState = state
+            if (state is SettingsLoadState.Loaded) sasayakiSettings = state.value
         }
     }
     val effectiveSettings = stateHolder.effectiveSettings
@@ -217,6 +311,43 @@ fun ReaderWebView(
     val audiobookMode = effectiveSettings.viewMode == ReaderViewMode.Audiobook
     var activeSasayakiCue by remember(book) { mutableStateOf<SasayakiMatch?>(null) }
     val readerPosition = stateHolder.readerPosition
+    val paragraphMode = effectiveSettings.viewMode == ReaderViewMode.Paginated && effectiveSettings.paragraphMode
+    val continuousBook = effectiveSettings.viewMode == ReaderViewMode.Continuous
+    val playbackChapter = if (hasStartedTtsSession) ttsState.sentence?.chapter else lastSasayakiCue?.cue?.chapterIndex
+    val cueChapterIndex = if (continuousBook) playbackChapter ?: readerPosition.loadPosition.index else readerPosition.loadPosition.index
+    val currentCueChapterIndex by rememberUpdatedState(cueChapterIndex)
+    val splitTtsClauses = ttsPreferences?.settings?.splitAtClausePunctuation == true
+    val ttsCueVersion = remember(book, cueChapterIndex, hasStartedTtsSession, splitTtsClauses) { Any() }
+    val currentTtsCueVersion by rememberUpdatedState(ttsCueVersion)
+    var ttsChapterCuesJson by remember(ttsCueVersion) {
+        mutableStateOf<String?>(null)
+    }
+    var ttsChapterCuesError by remember(book) { mutableStateOf<Throwable?>(null) }
+    var installedTtsChapterCues by remember(book) { mutableStateOf<InstalledTtsChapterCues?>(null) }
+    val prepareTtsChapterCues = hasStartedTtsSession && (ttsChapterCuesJson != null ||
+        readerTtsChapterNeedsCues(ttsState, cueChapterIndex, paragraphMode))
+    LaunchedEffect(ttsCueVersion, prepareTtsChapterCues) {
+        if (!prepareTtsChapterCues || ttsChapterCuesJson != null) return@LaunchedEffect
+        val prepared = try {
+            val sentences = ttsViewModel.chapterSentences(book, cueChapterIndex, splitTtsClauses)
+            withContext(Dispatchers.Default) { ReaderSasayakiCues.ttsChapterCuesJson(sentences) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            ttsChapterCuesError = error
+            "[]"
+        }
+        if (currentTtsCueVersion === ttsCueVersion) ttsChapterCuesJson = prepared
+    }
+    val chapterCuesReady = (!paragraphMode || isSasayakiMatchLoaded) &&
+        (!prepareTtsChapterCues || ttsChapterCuesJson != null)
+    val chapterCuesJson = if (prepareTtsChapterCues) {
+        ttsChapterCuesJson
+    } else {
+        remember(sasayakiMatchData, cueChapterIndex, continuousBook, playbackChapter) {
+            if (continuousBook && playbackChapter == null) null else ReaderSasayakiCues.chapterCuesJson(sasayakiMatchData, cueChapterIndex)
+        }
+    }
     val lookupPopups = stateHolder.lookupPopups
     var readerPopupHistories by remember { mutableStateOf<Map<String, ReaderPopupHistoryCounts>>(emptyMap()) }
     var rootSelectionHighlight by remember { mutableStateOf<ReaderRootSelectionHighlight?>(null) }
@@ -228,6 +359,9 @@ fun ReaderWebView(
     val popupDarkMode = effectiveSettings.usesDarkInterface(systemDarkTheme)
     val popupContentLanguageProfile = contentLanguageProfile
     val progressDisplay = readerProgressDisplay(contentLanguageProfile)
+    val noAudioFoundText = stringResource(R.string.audio_no_audio_found)
+    val audioLoadingText = stringResource(R.string.loading)
+    val popupAudioSettings = audioSettings.withLocalizedSourceNames()
     val readerPopupIframeDocument = remember(
         dictionaryStyles,
         dictionarySettings,
@@ -236,16 +370,18 @@ fun ReaderWebView(
         effectiveSettings.popupReducedMotionScrolling,
         effectiveSettings.popupReducedMotionScrollPercent,
         effectiveSettings.popupReducedMotionSwipeThreshold,
-        popupDarkMode,
-        effectiveSettings.eInkMode,
-        audioSettings,
+        popupAudioSettings,
         ankiUiState.popupSettings,
         fontManager,
+        fontLibraryState.revision,
         effectiveSettings.popupScale,
         popupContentLanguageProfile,
+        noAudioFoundText,
+        audioLoadingText,
     ) {
         LookupPopupHtml.renderIframeDocument(
             assets = null,
+            assetVersion = popupAssets.hashCode(),
             dictionaryStyles = dictionaryStyles,
             settings = dictionarySettings,
             swipeToDismiss = effectiveSettings.popupSwipeToDismiss,
@@ -253,9 +389,9 @@ fun ReaderWebView(
             reducedMotionScrolling = effectiveSettings.popupReducedMotionScrolling,
             reducedMotionScrollPercent = effectiveSettings.popupReducedMotionScrollPercent,
             reducedMotionSwipeThreshold = effectiveSettings.popupReducedMotionSwipeThreshold,
-            darkMode = popupDarkMode,
-            eInkMode = effectiveSettings.eInkMode,
-            audioSettings = audioSettings,
+            audioSettings = popupAudioSettings,
+            noAudioFoundText = noAudioFoundText,
+            audioLoadingText = audioLoadingText,
             ankiSettings = ankiUiState.popupSettings,
             fontFaceCss = fontManager.popupFontFaceCss(),
             popupScale = effectiveSettings.popupScale,
@@ -266,7 +402,9 @@ fun ReaderWebView(
     val readerPopupIframeUrl = remember(readerPopupIframeDocument) {
         readerLookupPopupIframeUrl(readerPopupIframeDocument.hashCode())
     }
-    LaunchedEffect(webView, readerPopupIframeUrl) {
+    val readerPageRestoring = stateHolder.isWebViewRestoring
+    LaunchedEffect(webView, readerPopupIframeUrl, readerPageRestoring) {
+        if (readerPageRestoring) return@LaunchedEffect
         webView?.evaluateJavascript(
             """
                 (function() {
@@ -285,7 +423,7 @@ fun ReaderWebView(
             context = context.applicationContext,
             assets = popupAssets,
             fontManager = fontManager,
-            audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context.applicationContext)),
+            audioRequestHandler = appContainer.audioRequestHandler,
             imageRequestHandler = DictionaryImageRequestHandler(dictionaryRepository::dictionaryMedia),
             iframeDocument = { currentReaderPopupIframeDocument.value },
         )
@@ -306,39 +444,58 @@ fun ReaderWebView(
     }
     val showReaderMenu = stateHolder.showReaderMenu
     val showAppearance = stateHolder.showAppearance
+    val showDisplaySettings = stateHolder.showDisplaySettings
     val showGoTo = stateHolder.showGoTo
     val showSasayaki = stateHolder.showSasayaki
     val showStatistics = stateHolder.showStatistics
     val focusMode = stateHolder.focusMode
-    val sasayakiWasPausedByLookup = stateHolder.sasayakiWasPausedByLookup
-    var persistedStatistics by remember(bookRoot) {
-        mutableStateOf<List<ReadingStatistics>?>(if (bookRoot == null) emptyList() else null)
+    LaunchedEffect(ttsState.error) {
+        if (ttsAvailable && ttsState.error != null &&
+            (ttsState.started || stateHolder.lookupPopups.isNotEmpty())
+        ) showTts = true
     }
-    LaunchedEffect(bookRoot, bookRepository, effectiveSettings.enableStatistics) {
-        persistedStatistics = if (bookRoot != null && effectiveSettings.enableStatistics) {
-            bookRepository.loadStatistics(bookRoot)
-        } else {
-            emptyList()
+    val sasayakiWasPausedByLookup = stateHolder.sasayakiLookupPause.pending
+    var persistedStatistics by remember(bookRoot) {
+        mutableStateOf<ReadingSessions?>(if (bookRoot == null) emptyMap() else null)
+    }
+    var statisticsLoadFailure by remember(bookRoot) { mutableStateOf<Throwable?>(null) }
+    LaunchedEffect(bookRoot, bookRepository) {
+        try {
+            persistedStatistics = if (bookRoot != null) bookRepository.loadSessions(bookRoot) else emptyMap()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Leave the tracker unavailable so corrupt history cannot be overwritten.
+            statisticsLoadFailure = error
         }
     }
+    val currentOnSaveStatistics = rememberUpdatedState(onSaveStatistics)
     val statisticsTracker = remember(
         bookRoot,
         book.title,
-        effectiveSettings.enableStatistics,
-        effectiveSettings.statisticsResetMinutes,
         persistedStatistics,
     ) {
         persistedStatistics?.let { statistics ->
             ReaderStatisticsTracker(
-                title = book.title,
                 initialStatistics = statistics,
-                enabled = effectiveSettings.enableStatistics,
                 resetMinutes = effectiveSettings.statisticsResetMinutes,
-                dateProvider = statisticsDateProvider,
+                onSaveSessions = { currentOnSaveStatistics.value(it) },
             )
         }
     }
     var statisticsState by remember(statisticsTracker) { mutableStateOf(statisticsTracker?.state) }
+    LaunchedEffect(statisticsTracker, effectiveSettings.statisticsResetMinutes) {
+        statisticsTracker?.resetMinutes = effectiveSettings.statisticsResetMinutes
+        statisticsState = statisticsTracker?.state
+    }
+    LaunchedEffect(statisticsTracker, bookRoot) {
+        if (bookRoot != null && statisticsTracker != null) {
+            bookRepository.statisticsStore.changes.collect {
+                statisticsTracker.applySessions(bookRepository.loadSessions(bookRoot))
+                statisticsState = statisticsTracker.state
+            }
+        }
+    }
     var resumeStatisticsTrackingOnStart by remember(statisticsTracker) { mutableStateOf(false) }
     fun currentDisplayedCharacter(): Int =
         book.characterCountAt(
@@ -351,13 +508,16 @@ fun ReaderWebView(
     fun syncStatisticsState() {
         statisticsState = statisticsTracker?.state
     }
-    fun startStatisticsForProgressChangeIfNeeded() {
-        if (effectiveSettings.statisticsAutostartMode == StatisticsAutostartMode.PageTurn) {
-            statisticsTracker?.startForPageTurnIfNeeded(currentDisplayedCharacter())
+    fun startStatisticsForProgressChangeIfNeeded(
+        origin: ReaderChapterPosition = stateHolder.readerPosition.displayedPosition,
+    ) {
+        if (effectiveSettings.statisticsAutostartOnPageTurn) {
+            statisticsTracker?.startForPageTurnIfNeeded(book.characterCountAt(origin.index, origin.progress))
             syncStatisticsState()
         }
     }
     fun recordStatisticsAtDisplayedPosition() {
+        if (applyingBookmark || bookDeleted) return
         statisticsTracker?.update(currentDisplayedCharacter())
         syncStatisticsState()
     }
@@ -365,44 +525,61 @@ fun ReaderWebView(
         statisticsTracker?.resetBaseline(currentDisplayedCharacter())
         syncStatisticsState()
     }
-    fun statisticsForSave(): List<ReadingStatistics>? {
+    fun statisticsForSave(): ReadingSessions? {
         recordStatisticsAtDisplayedPosition()
         return statisticsTracker?.statisticsForPersistenceOrNull()
     }
-    fun saveReaderPosition(position: ReaderChapterPosition, statistics: List<ReadingStatistics>? = statisticsForSave()) {
+    fun flushStatistics() {
+        if (bookDeleted || statisticsTracker?.state?.isTracking != true) return
+        statisticsForSave()?.let(onSaveStatistics)
+    }
+    fun saveReaderPosition(position: ReaderChapterPosition, statistics: ReadingSessions? = statisticsForSave()) {
+        if (applyingBookmark || bookDeleted) return
         onSaveBookmark(position.index, position.progress, statistics)
     }
     fun saveCurrentDisplayedPosition() {
         saveReaderPosition(stateHolder.readerPosition.displayedPosition)
     }
-    fun cancelSasayakiAutoPage() {
+    fun cancelReaderAutoPage() {
+        ttsViewModel.playback.cancelReaderPresentation()
         cancelReaderSasayakiAutoPage(
             job = sasayakiAutoPageJob,
             clearAutoPageJob = { sasayakiAutoPageJob = null },
             clearPendingRestoreCue = {
                 pendingSasayakiRestoreCue = null
-                pendingSasayakiTargetMediaRestore?.result?.cancel()
-                pendingSasayakiTargetMediaRestore = null
+                if (pendingReaderPlaybackTargetRestore?.audiobookCue != null) {
+                    pendingReaderPlaybackTargetRestore?.result?.cancel()
+                    pendingReaderPlaybackTargetRestore = null
+                }
             },
             resumeAfterAutoPageHold = { sasayakiPlayer?.resumeAfterAutoPageHold() },
         )
     }
+    fun clearSearchHighlight() {
+        webView?.evaluateJavascript(ReaderPaginationScripts.clearSearchHighlightInvocation(), null)
+    }
     fun jumpToPositionWithHistory(position: ReaderChapterPosition, fragment: String? = null) {
-        cancelSasayakiAutoPage()
+        pageMeasurementScheduler.onForegroundActivity()
+        clearSearchHighlight()
+        cancelReaderAutoPage()
         val statistics = statisticsForSave()
         val savedPosition = stateHolder.jumpToWithHistory(position, fragment)
         resetStatisticsBaseline()
         saveReaderPosition(savedPosition, statistics)
     }
     fun navigateJumpBack() {
-        cancelSasayakiAutoPage()
+        pageMeasurementScheduler.onForegroundActivity()
+        clearSearchHighlight()
+        cancelReaderAutoPage()
         val statistics = statisticsForSave()
         val savedPosition = stateHolder.navigateBackInJumpHistory() ?: return
         resetStatisticsBaseline()
         saveReaderPosition(savedPosition, statistics)
     }
     fun navigateJumpForward() {
-        cancelSasayakiAutoPage()
+        pageMeasurementScheduler.onForegroundActivity()
+        clearSearchHighlight()
+        cancelReaderAutoPage()
         val statistics = statisticsForSave()
         val savedPosition = stateHolder.navigateForwardInJumpHistory() ?: return
         resetStatisticsBaseline()
@@ -417,31 +594,26 @@ fun ReaderWebView(
             bookRepository.saveHighlights(root, nextHighlights)
         }
     }
-    fun addHighlight(color: HighlightColor, id: String, creation: ReaderHighlightCreationResult) {
-        val chapter = currentLoadChapter()
-        val info = book.bookInfo.chapterInfo[chapter.href] ?: return
-        val highlight = ReaderHighlight(
-            id = id,
-            character = info.currentTotal + creation.start,
-            offset = creation.offset,
-            text = creation.text,
-            color = color,
-            createdAt = bookRepository.currentAppleReferenceDateSeconds(),
+    fun changeHighlight(color: HighlightColor, id: String, result: ReaderHighlightResult) {
+        val current = highlights.orEmpty()
+        val next = ReaderHighlights.applySelection(
+            current, result, color, id, book, stateHolder.readerPosition.loadPosition.index,
+            bookRepository.currentAppleReferenceDateSeconds(),
         )
-        persistHighlights(highlights.orEmpty() + highlight)
+        if (next != current) persistHighlights(next)
     }
     fun removeHighlight(highlight: ReaderHighlight) {
         persistHighlights(highlights.orEmpty().filterNot { it.id == highlight.id })
-        if (ReaderHighlights.chapterContains(highlight, book.bookInfo, currentLoadChapter())) {
+        if (effectiveSettings.viewMode == ReaderViewMode.Continuous || ReaderHighlights.chapterContains(highlight, book.bookInfo, currentLoadChapter())) {
             webView?.evaluateJavascript(ReaderHighlightCommand.Remove(highlight.id).source, null)
         }
     }
     fun toggleStatisticsTracking() {
         val tracker = statisticsTracker ?: return
         if (tracker.state.isTracking) {
+            flushStatistics()
             tracker.stop(currentDisplayedCharacter())
             syncStatisticsState()
-            saveCurrentDisplayedPosition()
         } else {
             tracker.start(currentDisplayedCharacter())
             syncStatisticsState()
@@ -449,6 +621,7 @@ fun ReaderWebView(
     }
     fun pauseStatisticsForLifecycleStop(): Boolean {
         val tracker = statisticsTracker ?: return false
+        flushStatistics()
         val paused = tracker.pause(currentDisplayedCharacter())
         if (paused) {
             syncStatisticsState()
@@ -469,8 +642,8 @@ fun ReaderWebView(
         )
         syncStatisticsState()
     }
-    LaunchedEffect(statisticsTracker, effectiveSettings.statisticsAutostartMode) {
-        if (effectiveSettings.enableStatistics && effectiveSettings.statisticsAutostartMode == StatisticsAutostartMode.On) {
+    LaunchedEffect(statisticsTracker, effectiveSettings.statisticsAutostartOnBookOpen) {
+        if (effectiveSettings.statisticsAutostartOnBookOpen) {
             statisticsTracker?.start(currentDisplayedCharacter())
             syncStatisticsState()
         }
@@ -480,7 +653,7 @@ fun ReaderWebView(
         if (tracker.state.isTracking) {
             while (tracker.state.isTracking) {
                 delay(1_000)
-                tracker.update(currentDisplayedCharacter())
+                if (!applyingBookmark && !bookDeleted) tracker.update(currentDisplayedCharacter())
                 syncStatisticsState()
             }
         }
@@ -489,13 +662,13 @@ fun ReaderWebView(
         val player = sasayakiPlayer ?: return null
         val offset = selection.normalizedOffset ?: return null
         if (!sasayakiSettings.enabled || !player.hasAudio) return null
-        return player.findCue(chapterIndex = stateHolder.readerPosition.displayedPosition.index, offset = offset)
+        return player.findCue(chapterIndex = selection.chapterIndex ?: stateHolder.readerPosition.displayedPosition.index, offset = offset)
     }
     fun lookupRootPopup(selection: ReaderSelectionData): Pair<LookupPopupItem, Int>? =
         createLookupPopupItem(
             selection = selection,
             dictionaryStyles = dictionaryStyles,
-            lookup = dictionaryRepository::lookup,
+            lookup = { text, maxResults, scanLength -> dictionaryRepository.lookup(text, maxResults, scanLength, dictionarySettings.lookupOptions()) },
             options = LookupPopupOptions(
                 isVertical = layoutSettings.verticalWriting,
                 isFullWidth = effectiveSettings.popupFullWidth,
@@ -517,13 +690,13 @@ fun ReaderWebView(
                 contentLanguageProfile = popupContentLanguageProfile,
             ),
         )?.let { (popup, highlightCount) ->
-            popup.copy(sasayakiCue = sasayakiCueForSelection(selection)) to highlightCount
+            popup.copy(sasayakiCue = sasayakiCueForSelection(selection), readerChapterIndex = selection.chapterIndex ?: readerPosition.displayedPosition.index) to highlightCount
         }
     fun lookupChildPopup(selection: ReaderSelectionData): Pair<LookupPopupItem, Int>? =
         createLookupPopupItem(
             selection = selection,
             dictionaryStyles = dictionaryStyles,
-            lookup = dictionaryRepository::lookup,
+            lookup = { text, maxResults, scanLength -> dictionaryRepository.lookup(text, maxResults, scanLength, dictionarySettings.lookupOptions()) },
             options = LookupPopupOptions(
                 isVertical = false,
                 isFullWidth = false,
@@ -548,7 +721,10 @@ fun ReaderWebView(
             popup.copy(sasayakiCue = sasayakiCueForSelection(selection)) to highlightCount
         }
 
-    fun closeReader() {
+    fun finishClosingReader() {
+        flushStatistics()
+        statisticsTracker?.stop(currentDisplayedCharacter())
+        syncStatisticsState()
         val plan = readerLifecycleAutoSyncPlan(ReaderLifecycleAutoSyncEvent.Dispose)
         if (plan.flushPendingProgressSave) {
             webView?.flushPendingProgressSave()
@@ -559,10 +735,42 @@ fun ReaderWebView(
         if (plan.flushAutoSyncExport) {
             onFlushAutoSyncExport()
         }
-        cancelSasayakiAutoPage()
+        // Stopping TTS clears its chapter cues. The departing document must not
+        // unwrap/normalize them before AndroidView releases the entire WebView.
+        (webView as? HoshiReaderWebView)?.beginClose()
+        cancelReaderAutoPage()
+        ttsViewModel.playback.stop()
         sasayakiPlayer?.stopPlayback()
         sasayakiPlayer = null
         onClose()
+    }
+    var exitRequested by remember(book) { mutableStateOf(false) }
+    fun closeReader() {
+        if (exitRequested) return
+        exitRequested = true
+        val view = webView
+        if (view == null || effectiveSettings.viewMode != ReaderViewMode.Continuous || stateHolder.isWebViewRestoring) {
+            finishClosingReader()
+            return
+        }
+        val epoch = stateHolder.webViewRestoreEpoch
+        scope.launch {
+            // Capture a short last drag even if Android delivers Back before the scheduled scroll report.
+            val position = withTimeoutOrNull(500) {
+                suspendCancellableCoroutine { continuation ->
+                    view.evaluateJavascript("window.hoshiReader?.positionOnExit()") { raw ->
+                        if (continuation.isActive) continuation.resume(continuousPositionResult(raw, book.chapters.size))
+                    }
+                }
+            }
+            if (position != null && stateHolder.readerPosition.displayedPosition != position) {
+                stateHolder.recordContinuousScrollProgress(position, epoch)?.let {
+                    (view as? HoshiReaderWebView)?.pendingContinuousSave = null
+                    saveReaderPosition(it)
+                }
+            }
+            finishClosingReader()
+        }
     }
     fun clearReaderSelection(onCleared: () -> Unit = {}) {
         val currentWebView = webView
@@ -574,19 +782,13 @@ fun ReaderWebView(
             }
         }
     }
-    fun resumeSasayakiAfterLookupIfNeeded() {
-        val player = sasayakiPlayer
-        if (player != null && !player.isPlaying) {
-            player.togglePlayback()
-        }
-    }
     fun setLookupPopups(nextPopups: List<LookupPopupItem>) {
         val activeIds = nextPopups.mapTo(mutableSetOf()) { it.id }
         readerPopupHistories = readerPopupHistories.filterKeys(activeIds::contains)
         rootSelectionHighlight = rootSelectionHighlight?.takeIf { highlight ->
             highlight.popupId == null || highlight.popupId in activeIds
         }
-        stateHolder.setLookupPopups(nextPopups, ::resumeSasayakiAfterLookupIfNeeded)
+        stateHolder.updateLookupPopups(nextPopups)
     }
     fun dismissRootLookupPopup() {
         rootSelectionHighlight = null
@@ -612,21 +814,62 @@ fun ReaderWebView(
             showFullscreenImage = { fullscreenImage = it },
         )
     }
-    fun updateSasayakiSettings(settings: SasayakiSettings) {
+    fun updateSasayakiSettings(update: SasayakiSettingsUpdate) {
+        val settings = update(sasayakiSettings)
         sasayakiSettings = settings
+        if (sasayakiSettingsState is SettingsLoadState.Loaded) sasayakiSettingsState = SettingsLoadState.Loaded(settings)
         scope.launch {
-            sasayakiSettingsRepository.update { settings }
+            sasayakiSettingsRepository.update(update)
         }
         sasayakiPlayer?.autoScroll = settings.autoScroll || audiobookMode
         sasayakiPlayer?.pauseAtScreenEnd = settings.pauseAtScreenEnd
         sasayakiPlayer?.readerSkipButtonAction = settings.readerSkipButtonAction
     }
+    fun paragraphPagePlaybackEnabled(): Boolean = sasayakiSettings.enabled && sasayakiSettings.pageAdvance &&
+        stateHolder.effectiveSettings.viewMode == ReaderViewMode.Paginated && stateHolder.effectiveSettings.paragraphMode
+
+    fun beginParagraphPageTurn(direction: ReaderNavigationDirection) {
+        if (!paragraphPagePlaybackEnabled()) return
+        sasayakiPlayer?.handlePageChanged(stateHolder.readerPosition.loadPosition.index, emptyList(), false)
+        paragraphPlayback.beginTurn(stateHolder.readerPosition.loadPosition.index, stateHolder.webViewRestoreEpoch, direction)
+    }
+
+    fun updateParagraphPageCues(view: WebView) {
+        val player = sasayakiPlayer ?: return
+        if (!paragraphPagePlaybackEnabled() || stateHolder.isWebViewRestoring || view !== webView) return
+        val documentToken = view.tag
+        val epoch = stateHolder.webViewRestoreEpoch
+        val chapter = stateHolder.readerPosition.loadPosition.index
+        val query = paragraphPlayback.beginQuery()
+        view.evaluateJavascript("JSON.stringify(window.hoshiParagraph?.pageSasayakiCues() || [])") { result ->
+            if (!paragraphPlayback.accepts(query) || !paragraphPagePlaybackEnabled() ||
+                view !== webView || view.tag != documentToken || epoch != stateHolder.webViewRestoreEpoch ||
+                stateHolder.isWebViewRestoring || sasayakiPlayer !== player) return@evaluateJavascript
+            val ids = runCatching {
+                val encoded = org.json.JSONArray("[$result]").getString(0)
+                val array = org.json.JSONArray(encoded)
+                List(array.length()) { array.getString(it) }
+            }.getOrNull() ?: return@evaluateJavascript
+            player.handlePageChanged(chapter, ids, paragraphPlayback.takePlay(chapter, epoch))
+        }
+    }
+    LaunchedEffect(sasayakiPlayer, sasayakiSettings.enabled, sasayakiSettings.pageAdvance,
+        effectiveSettings.viewMode, effectiveSettings.paragraphMode) {
+        if (!paragraphPagePlaybackEnabled()) {
+            paragraphPlayback.clear()
+            sasayakiPlayer?.clearPageRange()
+        } else {
+            webView?.let(::updateParagraphPageCues)
+        }
+    }
     fun goToNextChapter(): Boolean {
+        pageMeasurementScheduler.onForegroundActivity()
         if (!stateHolder.canAcceptReaderNavigationInput()) return false
-        cancelSasayakiAutoPage()
+        cancelReaderAutoPage()
         startStatisticsForProgressChangeIfNeeded()
         val next = stateHolder.goToNextChapter(book.chapters.lastIndex)
         if (next != null) {
+            beginParagraphPageTurn(ReaderNavigationDirection.Forward)
             stateHolder.clearForwardHistoryAfterManualMovement()
             recordStatisticsAtDisplayedPosition()
             saveReaderPosition(next)
@@ -635,11 +878,13 @@ fun ReaderWebView(
         return false
     }
     fun goToPreviousChapter(): Boolean {
+        pageMeasurementScheduler.onForegroundActivity()
         if (!stateHolder.canAcceptReaderNavigationInput()) return false
-        cancelSasayakiAutoPage()
+        cancelReaderAutoPage()
         startStatisticsForProgressChangeIfNeeded()
         val previous = stateHolder.goToPreviousChapter()
         if (previous != null) {
+            beginParagraphPageTurn(ReaderNavigationDirection.Backward)
             stateHolder.clearForwardHistoryAfterManualMovement()
             recordStatisticsAtDisplayedPosition()
             saveReaderPosition(previous)
@@ -648,6 +893,7 @@ fun ReaderWebView(
         return false
     }
     fun saveDisplayedProgress(progress: Double) {
+        if (applyingBookmark || bookDeleted) return
         stateHolder.enterFocusModeForReaderInteraction()
         startStatisticsForProgressChangeIfNeeded()
         val savedPosition = stateHolder.recordDisplayedProgress(progress)
@@ -656,50 +902,65 @@ fun ReaderWebView(
         saveReaderPosition(savedPosition)
     }
     fun displayPagedTurnProgress(progress: Double) {
+        if (applyingBookmark || bookDeleted) return
         stateHolder.enterFocusModeForReaderInteraction()
         startStatisticsForProgressChangeIfNeeded()
         stateHolder.recordDisplayedProgress(progress)
         stateHolder.clearForwardHistoryAfterManualMovement()
         recordStatisticsAtDisplayedPosition()
     }
-    fun displayContinuousScrollProgress(progress: Double, restoreEpoch: Int) {
-        startStatisticsForProgressChangeIfNeeded()
-        stateHolder.recordContinuousScrollDisplayProgress(progress, restoreEpoch) ?: return
-        stateHolder.clearForwardHistoryAfterManualMovement()
-        recordStatisticsAtDisplayedPosition()
-    }
-    fun saveContinuousScrollProgress(progress: Double, restoreEpoch: Int) {
-        startStatisticsForProgressChangeIfNeeded()
-        val savedPosition = stateHolder.recordContinuousScrollProgress(progress, restoreEpoch) ?: return
-        stateHolder.clearForwardHistoryAfterManualMovement()
-        recordStatisticsAtDisplayedPosition()
-        saveReaderPosition(savedPosition)
+    fun acceptContinuousPosition(position: ReaderChapterPosition, restoreEpoch: Int, settled: Boolean) {
+        if (applyingBookmark || bookDeleted) return
+        val previous = stateHolder.readerPosition.displayedPosition
+        val accepted = stateHolder.recordContinuousScrollProgress(position, restoreEpoch) ?: return
+        if (accepted != previous) {
+            startStatisticsForProgressChangeIfNeeded(previous)
+            stateHolder.clearForwardHistoryAfterManualMovement()
+            recordStatisticsAtDisplayedPosition()
+        }
+        if (settled) saveReaderPosition(accepted)
     }
     fun navigateReaderPage(direction: ReaderNavigationDirection): Boolean {
+        pageMeasurementScheduler.onForegroundActivity()
         val currentWebView = webView ?: return false
         if (!stateHolder.beginReaderNavigationInput()) return false
-        cancelSasayakiAutoPage()
+        cancelReaderAutoPage()
         closeLookupPopupsAndSelection()
+        if (effectiveSettings.viewMode == ReaderViewMode.Continuous) {
+            currentWebView.evaluateJavascript(ReaderPaginationScripts.paginateInvocation(direction), null)
+            return true
+        }
         val onLimit = when (direction) {
             ReaderNavigationDirection.Forward -> ::goToNextChapter
             ReaderNavigationDirection.Backward -> ::goToPreviousChapter
         }
-        currentWebView.navigatePage(direction, onLimit, ::displayPagedTurnProgress, ::saveDisplayedProgress)
+        currentWebView.navigatePage(direction, onLimit, ::displayPagedTurnProgress, ::saveDisplayedProgress,
+            onTurnAccepted = { beginParagraphPageTurn(direction) },
+            onTurnCompleted = { updateParagraphPageCues(currentWebView) },
+        )
         return true
     }
-    fun pauseSasayakiForLookupIfNeeded() {
+    fun pauseNarrationForLookupIfNeeded() {
+        ttsLookupPause.pauseIfPlaying(
+            enabled = sasayakiSettings.autoPause && ttsAvailable,
+            isPlaying = ttsViewModel.playback.state.value.playing,
+            pause = ttsViewModel.playback::pauseForLookup,
+        )
         val player = sasayakiPlayer
-        if (stateHolder.shouldPauseSasayakiForLookup(
-                enabled = sasayakiSettings.enabled,
-                autoPause = sasayakiSettings.autoPause || audiobookMode,
-                isPlaying = player?.isPlaying == true,
-            )
+        stateHolder.sasayakiLookupPause.pauseIfPlaying(
+            enabled = sasayakiSettings.enabled && (sasayakiSettings.autoPause || audiobookMode),
+            isPlaying = player?.isPlaying == true,
         ) {
-            player?.pausePlayback()
+            requireNotNull(player).pausePlayback()
+            val resume = {
+                if (sasayakiPlayer === player && !player.isPlaying) player.togglePlayback()
+            }
+            resume
         }
     }
     fun handleReaderInteraction() {
-        cancelSasayakiAutoPage()
+        pageMeasurementScheduler.onForegroundActivity()
+        cancelReaderAutoPage()
         stateHolder.enterFocusModeForReaderInteraction()
     }
     fun replyReaderPopupMessage(popupId: String, messageId: String, bodyJson: String) {
@@ -759,13 +1020,48 @@ fun ReaderWebView(
             is ReaderLookupPopupBridgeMessage.MineEntry -> {
                 val popup = popupById(message.popupId) ?: return
                 val messageId = message.messageId ?: return
-                val ankiContext = popup.sasayakiCue?.takeIf { ankiUiState.popupSettings.needsSasayakiAudio }?.let { cue ->
-                    popup.state.ankiContext.copy(
-                        sasayakiAudioPath = sasayakiPlayer?.exportCueAudio(cue, popup.state.selection.sentence)?.absolutePath,
-                    )
-                } ?: popup.state.ankiContext
-                ankiViewModel.mineEntryAsync(message.formatId, message.payloadJson, ankiContext) { mined ->
-                    replyReaderPopupMessage(message.popupId, messageId, mined.toString())
+                val needsSentence = ankiUiState.usesHandlebar(message.formatId, "{sentence-audio}")
+                val needsSasayaki = ankiUiState.usesHandlebar(message.formatId, "{sasayaki-audio}")
+                val linkedAudio = ttsAssociated
+                val audioPlayer = sasayakiPlayer
+                val selectionChapter = popup.readerChapterIndex ?: readerPosition.displayedPosition.index
+                stateHolder.startLookupMining(
+                    readerScope = scope,
+                    popupId = message.popupId,
+                    onResult = { mined -> replyReaderPopupMessage(message.popupId, messageId, mined.toString()) },
+                ) {
+                    var generated: File? = null
+                    var exportedAudiobook: File? = null
+                    try {
+                        val cue = popup.sasayakiCue
+                        val audiobook = if ((needsSasayaki || needsSentence && linkedAudio) && cue != null) {
+                            runInterruptible(Dispatchers.IO) {
+                                audioPlayer?.exportCueAudio(cue, popup.state.selection.sentence).also { exportedAudiobook = it }
+                            }
+                        } else null
+                        val sentenceAudio = if (needsSentence) {
+                            if (linkedAudio) audiobook ?: throw TtsException(TtsFailure.AudioUnavailable)
+                            else {
+                                ttsViewModel.sentenceAudio(ttsBookId) {
+                                    ttsViewModel.sourceSentence(book, selectionChapter, popup.state.selection)
+                                }.also { generated = it }
+                            }
+                        } else null
+                        val ankiContext = popup.state.ankiContext.copy(
+                            sasayakiAudioPath = if (needsSasayaki) audiobook?.absolutePath else null,
+                            sentenceAudioPath = sentenceAudio?.absolutePath,
+                            sentenceAudioSuppressed = needsSentence && !linkedAudio && sentenceAudio == null,
+                        )
+                        ankiViewModel.minePreparedEntry(message.formatId, message.payloadJson, ankiContext,
+                            onWarning = { ankiSynchronizationWarning = it })
+                    } catch (error: CancellationException) { throw error }
+                    catch (error: Exception) {
+                        ankiOperationError = error
+                        false
+                    } finally {
+                        generated?.delete()
+                        exportedAudiobook?.delete()
+                    }
                 }
             }
             is ReaderLookupPopupBridgeMessage.DuplicateCheck -> {
@@ -774,7 +1070,11 @@ fun ReaderWebView(
                 }
             }
             is ReaderLookupPopupBridgeMessage.ShowNotes -> {
-                ankiViewModel.showNotesAsync(message.formatId, message.valuesByHandlebar) { shown ->
+                ankiViewModel.showNotesAsync(
+                    message.formatId,
+                    message.valuesByHandlebar,
+                    onError = { ankiOperationError = it },
+                ) { shown ->
                     replyReaderPopupMessage(message.popupId, message.messageId ?: return@showNotesAsync, shown.toString())
                 }
             }
@@ -784,6 +1084,7 @@ fun ReaderWebView(
                     message.query,
                     popup.state.dictionarySettings.maxResults,
                     popup.state.dictionarySettings.scanLength,
+                    popup.state.dictionarySettings.lookupOptions(),
                 )
                 if (results.isNotEmpty()) {
                     setLookupPopups(
@@ -805,6 +1106,23 @@ fun ReaderWebView(
                 }
                 replyReaderPopupMessage(message.popupId, message.messageId ?: return, results.size.toString())
             }
+            is ReaderLookupPopupBridgeMessage.KanjiRedirect -> {
+                val result = dictionaryRepository.lookupKanji(message.kanji)
+                replyReaderPopupMessage(
+                    message.popupId,
+                    message.messageId ?: return,
+                    if (result.entries.isEmpty()) "null" else LookupPopupHtml.kanjiJsonString(result),
+                )
+            }
+            is ReaderLookupPopupBridgeMessage.KanjiRedirectCommitted -> {
+                val current = readerPopupHistories[message.popupId] ?: ReaderPopupHistoryCounts()
+                readerPopupHistories = readerPopupHistories + (
+                    message.popupId to current.copy(
+                        backCount = current.backCount + 1,
+                        forwardCount = 0,
+                    )
+                )
+            }
             is ReaderLookupPopupBridgeMessage.GetEntry -> {
                 val entry = popupById(message.popupId)?.state?.results?.getOrNull(message.index)
                 val body = entry?.let(LookupPopupHtml::entryJsonString) ?: "null"
@@ -814,7 +1132,8 @@ fun ReaderWebView(
                 val index = popupIndex(message.popupId).takeIf { it >= 0 } ?: return
                 setLookupPopups(closeChildPopupsForScrolledParent(stateHolder.lookupPopups, index))
             }
-            is ReaderLookupPopupBridgeMessage.ScrollState -> Unit
+            is ReaderLookupPopupBridgeMessage.ScrollState,
+            is ReaderLookupPopupBridgeMessage.SourceHistoryRestored -> Unit
             is ReaderLookupPopupBridgeMessage.NavigateBack -> {
                 val current = readerPopupHistories[message.popupId] ?: return
                 if (current.backCount > 0) {
@@ -838,6 +1157,30 @@ fun ReaderWebView(
                 }
             }
             is ReaderLookupPopupBridgeMessage.ContentReady -> Unit
+            is ReaderLookupPopupBridgeMessage.TtsReplaySentence,
+            is ReaderLookupPopupBridgeMessage.TtsTogglePlayback,
+            is ReaderLookupPopupBridgeMessage.TtsPlayForward -> {
+                val popup = popupById(message.popupId) ?: return
+                val chapter = popup.readerChapterIndex ?: return
+                val offset = popup.state.selection.normalizedOffset ?: return
+                if (!ttsAvailable) return
+                WordAudioPlayer.get(context).stop()
+                val wasPaused = ttsLookupPause.pending
+                ttsLookupPause.clear()
+                when (message) {
+                    is ReaderLookupPopupBridgeMessage.TtsReplaySentence ->
+                        ttsViewModel.playback.startAt(chapter, offset, singleSentence = true)
+                    is ReaderLookupPopupBridgeMessage.TtsPlayForward -> {
+                        ttsViewModel.playback.startAt(chapter, offset)
+                        closeLookupPopupsAndSelection()
+                    }
+                    else -> {
+                        if (wasPaused) ttsViewModel.playback.pause()
+                        else if (ttsState.started) ttsViewModel.playback.toggle()
+                        else ttsViewModel.playback.startAt(chapter, offset)
+                    }
+                }
+            }
             is ReaderLookupPopupBridgeMessage.SasayakiReplayCue -> {
                 popupById(message.popupId)?.sasayakiCue?.let { cue ->
                     WordAudioPlayer.get(context).stop()
@@ -847,7 +1190,7 @@ fun ReaderWebView(
             is ReaderLookupPopupBridgeMessage.SasayakiTogglePlayback -> {
                 WordAudioPlayer.get(context).stop()
                 if (sasayakiWasPausedByLookup) {
-                    stateHolder.clearSasayakiPauseState()
+                    stateHolder.sasayakiLookupPause.clear()
                 } else {
                     sasayakiPlayer?.togglePlayback()
                 }
@@ -863,14 +1206,13 @@ fun ReaderWebView(
     }
     readerPopupBridgeHolder.callbacks = ReaderLookupPopupBridgeCallbacks(::handleReaderPopupBridgeMessage)
     val handleTextSelected: (ReaderSelectionData, (Int, (List<ReaderSelectionRect>) -> Unit) -> Unit) -> Unit = { selection, selectionRects ->
-        cancelSasayakiAutoPage()
+        cancelReaderAutoPage()
         stateHolder.enterFocusModeForReaderInteraction()
         rootSelectionHighlight = null
-        setLookupPopups(emptyList())
         val lookup = lookupRootPopup(selection)
         if (lookup != null) {
             val (popup, highlightCount) = lookup
-            pauseSasayakiForLookupIfNeeded()
+            pauseNarrationForLookupIfNeeded()
             val selectionCount = onTextSelected(selection) ?: highlightCount
             rootSelectionHighlight = ReaderRootSelectionHighlight(
                 popupId = popup.id,
@@ -902,6 +1244,7 @@ fun ReaderWebView(
                 )
             }
         } else {
+            setLookupPopups(emptyList())
             onTextSelected(selection)?.let { count ->
                 selectionRects(count) { rects ->
                     rootSelectionHighlight = ReaderRootSelectionHighlight(
@@ -913,7 +1256,7 @@ fun ReaderWebView(
         }
     }
     fun handleReaderTapOutside() {
-        cancelSasayakiAutoPage()
+        cancelReaderAutoPage()
         if (stateHolder.lookupPopups.isEmpty()) {
             rootSelectionHighlight = null
             clearReaderSelection {
@@ -927,6 +1270,7 @@ fun ReaderWebView(
         val result = sasayakiVnBlankTapResult(
             pauseAtScreenEnd = sasayakiSettings.pauseAtScreenEnd,
             viewMode = effectiveSettings.viewMode,
+            paragraphMode = effectiveSettings.paragraphMode,
             hasPlayer = sasayakiPlayer != null,
             waitingForContinue = sasayakiPlayer?.isWaitingForContinue == true,
             lookupVisible = stateHolder.lookupPopups.isNotEmpty(),
@@ -936,12 +1280,17 @@ fun ReaderWebView(
         }
         return result
     }
+    var pageCounts by remember(book, effectiveSettings.readerContentReloadKey(), stateHolder.webViewViewportSize,
+        fontLibraryState.revision, contentLanguageProfile, profileState.effectiveProfileId) { mutableStateOf(ReaderPageCounts()) }
+    var pageLocation by remember(book, stateHolder.webViewRestoreEpoch) { mutableStateOf<Pair<Int, Int>?>(null) }
+    val pageIndex = pageCounts.index.takeIf { effectiveSettings.usesPageCounts }
     val chromeState = remember(
         book,
         readerPosition.displayedPosition,
         stateHolder.backTargetPosition,
         stateHolder.forwardTargetPosition,
         statisticsState,
+        pageIndex, pageLocation, pageCounts.failed,
     ) {
         val currentCharacter = book.characterCountAt(
             readerPosition.displayedPosition.index,
@@ -949,6 +1298,9 @@ fun ReaderWebView(
         )
         val chapterRange = book.tocRangeAt(readerPosition.displayedPosition)
         ReaderChromeState(
+            pageProgress = stateHolder.pageProgress(pageIndex,
+                pageLocation?.takeIf { it.first == readerPosition.displayedPosition.index }?.second),
+            pageCountsFailed = pageCounts.failed,
             title = book.title,
             currentCharacter = currentCharacter,
             totalCharacters = book.bookInfo.characterCount,
@@ -958,7 +1310,7 @@ fun ReaderWebView(
             forwardTargetCharacter = stateHolder.forwardTargetPosition?.let { book.characterCountAt(it.index, it.progress) },
             statistics = statisticsState?.session?.let {
                 ReaderStatisticsChromeState(
-                    readingSpeed = it.lastReadingSpeed,
+                    readingSpeed = it.readingSpeed,
                     readingTimeSeconds = it.readingTime,
                 )
             },
@@ -971,6 +1323,8 @@ fun ReaderWebView(
         saveReaderPosition(savedPosition, statisticsTracker?.statisticsForPersistenceOrNull())
     }
     fun recordSasayakiDisplayedProgress(progress: Double, countStatistics: Boolean = true) {
+        // A continuous progress fraction is meaningful only with the chapter sent by postProgress.
+        if (stateHolder.effectiveSettings.viewMode == ReaderViewMode.Continuous) return
         if (countStatistics) {
             startStatisticsForProgressChangeIfNeeded()
             val savedPosition = stateHolder.recordDisplayedProgress(progress)
@@ -990,6 +1344,7 @@ fun ReaderWebView(
         }.getOrDefault(emptyList())
     }
     suspend fun evaluateReaderJavascript(source: String): String? {
+        pageMeasurementScheduler.onForegroundActivity()
         val targetWebView = webView ?: return null
         return suspendCancellableCoroutine { continuation ->
             targetWebView.evaluateJavascript(source) { result ->
@@ -1014,15 +1369,14 @@ fun ReaderWebView(
     }
     fun advanceVisibleVnScreenAndPlay() {
         val targetWebView = webView ?: return
-        targetWebView.navigatePageForDirection(
+        targetWebView.navigatePage(
             direction = ReaderNavigationDirection.Forward,
-            onNextChapter = { goToNextChapter() },
-            onPreviousChapter = { goToPreviousChapter() },
+            onLimit = ::goToNextChapter,
             onDisplayedProgress = { progress ->
                 displayPagedTurnProgress(progress)
                 playSasayakiForCurrentVnScreen()
             },
-            onSaveProgress = { saveDisplayedProgress(it) },
+            onSaveProgress = ::saveDisplayedProgress,
         )
     }
     suspend fun awaitReaderChapterReady(chapterIndex: Int): Boolean =
@@ -1030,18 +1384,21 @@ fun ReaderWebView(
             isChapterReady = {
                 !stateHolder.isWebViewRestoring &&
                 webView != null &&
-                    stateHolder.readerPosition.displayedPosition.index == chapterIndex
+                    (stateHolder.effectiveSettings.viewMode == ReaderViewMode.Continuous || stateHolder.readerPosition.displayedPosition.index == chapterIndex) &&
+                    (!currentTtsAvailable || !ttsViewModel.playback.state.value.let { playback ->
+                        val settings = stateHolder.effectiveSettings
+                        playback.bookId == ttsBookId && readerTtsChapterNeedsCues(
+                            playback, chapterIndex,
+                            settings.viewMode == ReaderViewMode.Paginated && settings.paragraphMode,
+                        )
+                    } || (currentCueChapterIndex == chapterIndex && installedTtsChapterCues?.matches(
+                        currentTtsCueVersion, webView?.tag,
+                    ) == true))
             },
         )
     suspend fun sasayakiMediaStopsToChapterEnd(): List<ReaderSasayakiMediaStop> =
         decodeSasayakiMediaStops(
             evaluateReaderJavascript(ReaderPaginationScripts.sasayakiMediaStopsToChapterEndInvocation()),
-        )
-    suspend fun sasayakiMediaStopsBeforeCue(cue: SasayakiMatch): List<ReaderSasayakiMediaStop> =
-        decodeSasayakiMediaStops(
-            evaluateReaderJavascript(
-                ReaderPaginationScripts.sasayakiMediaStopsBeforeCueInvocation(cue.toCueRange()),
-            ),
         )
     suspend fun showSasayakiMediaStop(stop: ReaderSasayakiMediaStop, countStatistics: Boolean = true): Double? {
         val progress = ReaderPaginationScripts.doubleResult(
@@ -1054,12 +1411,6 @@ fun ReaderWebView(
         progress?.let { recordSasayakiDisplayedProgress(it, countStatistics = countStatistics) }
         return progress
     }
-    suspend fun revealSasayakiCue(cue: SasayakiMatch, reveal: Boolean): Double? =
-        ReaderPaginationScripts.doubleResult(
-            evaluateReaderJavascript(
-                ReaderPaginationScripts.highlightSasayakiCueInvocation(cue.toCueRange(), reveal),
-            ),
-        )
     suspend fun loadSasayakiChapter(
         chapterIndex: Int,
         initialProgress: Double = 0.0,
@@ -1085,39 +1436,43 @@ fun ReaderWebView(
         }
         return restoreCue != null && pendingSasayakiRestoreCue?.cue?.id != restoreCue.id
     }
-    fun completePendingSasayakiTargetMediaRestore(
-        pending: PendingSasayakiTargetMediaRestore,
-        result: SasayakiTargetMediaRestoreResult,
+    fun completePendingReaderPlaybackTargetRestore(
+        pending: PendingReaderPlaybackTargetRestore,
+        result: ReaderPlaybackTargetRestoreResult,
     ) {
-        if (pendingSasayakiTargetMediaRestore === pending) {
-            pendingSasayakiTargetMediaRestore = null
+        if (pendingReaderPlaybackTargetRestore === pending) {
+            pendingReaderPlaybackTargetRestore = null
             if (!pending.result.isCompleted) {
                 pending.result.complete(result)
             }
         }
     }
-    suspend fun loadSasayakiTargetChapterMediaStops(cue: SasayakiMatch): SasayakiTargetMediaRestoreResult? {
-        val pending = PendingSasayakiTargetMediaRestore(
-            cue = cue,
-            result = CompletableDeferred(),
+    suspend fun loadReaderPlaybackTargetChapter(
+        chapterIndex: Int,
+        range: SasayakiCueRange,
+        inspectMedia: Boolean,
+        initialProgress: Double = 0.0,
+        audiobookCue: SasayakiMatch? = null,
+        canPresent: () -> Boolean = { true },
+    ): ReaderPlaybackTargetRestoreResult? {
+        val pending = PendingReaderPlaybackTargetRestore(
+            chapterIndex, range, inspectMedia, audiobookCue, canPresent, CompletableDeferred(),
         )
-        pendingSasayakiTargetMediaRestore?.result?.cancel()
-        pendingSasayakiTargetMediaRestore = pending
-        val target = ReaderChapterPosition(index = cue.chapterIndex, progress = 0.0)
-        readerSasayakiChapterLoadPosition(
-            saveStatistics = ::statisticsForSave,
-            jumpToTarget = { stateHolder.jumpTo(target) },
-            resetStatisticsBaseline = ::resetStatisticsBaseline,
-            saveReaderPosition = { position, statistics -> saveReaderPosition(position, statistics) },
-        )
-        if (!awaitReaderChapterReady(cue.chapterIndex)) {
-            if (pendingSasayakiTargetMediaRestore?.cue?.id == cue.id) {
-                pendingSasayakiTargetMediaRestore = null
-                pending.result.cancel()
-            }
-            return null
+        pendingReaderPlaybackTargetRestore?.result?.cancel()
+        pendingReaderPlaybackTargetRestore = pending
+        try {
+            readerSasayakiChapterLoadPosition(
+                saveStatistics = ::statisticsForSave,
+                jumpToTarget = { stateHolder.jumpTo(ReaderChapterPosition(chapterIndex, initialProgress)) },
+                resetStatisticsBaseline = ::resetStatisticsBaseline,
+                saveReaderPosition = { position, statistics -> saveReaderPosition(position, statistics) },
+            )
+            if (!awaitReaderChapterReady(chapterIndex) || !canPresent()) return null
+            return pending.result.await()
+        } finally {
+            if (pendingReaderPlaybackTargetRestore === pending) pendingReaderPlaybackTargetRestore = null
+            if (!pending.result.isCompleted) pending.result.cancel()
         }
-        return runCatching { pending.result.await() }.getOrNull()
     }
     fun sasayakiCueRestoreBeforeVisible(
         restoredWebView: WebView,
@@ -1148,20 +1503,26 @@ fun ReaderWebView(
             )
         }
     }
-    fun sasayakiTargetMediaRestoreBeforeVisible(
+    fun readerPlaybackTargetRestoreBeforeVisible(
         restoredWebView: WebView,
-        pendingTargetMedia: PendingSasayakiTargetMediaRestore,
-    ): ReaderRestoreBeforeVisibleAction = { show, completeAfterVisible ->
-        restoredWebView.evaluateJavascript(
-            ReaderPaginationScripts.sasayakiMediaStopsBeforeCueInvocation(
-                pendingTargetMedia.cue.toCueRange(),
-            ),
-        ) { mediaStopsResult ->
+        pendingTargetMedia: PendingReaderPlaybackTargetRestore,
+    ): ReaderRestoreBeforeVisibleAction = restore@{ show, completeAfterVisible ->
+        fun abandonIfObsolete(): Boolean {
+            if (pendingTargetMedia.canPresent()) return false
+            completePendingReaderPlaybackTargetRestore(pendingTargetMedia, ReaderPlaybackTargetRestoreResult(false))
+            if (show()) completeAfterVisible()
+            return true
+        }
+        if (abandonIfObsolete()) return@restore
+        val inspect = if (pendingTargetMedia.inspectMedia)
+            ReaderPaginationScripts.sasayakiMediaStopsBeforeCueInvocation(pendingTargetMedia.range) else "[]"
+        restoredWebView.evaluateJavascript(inspect) { mediaStopsResult ->
+            if (abandonIfObsolete()) return@evaluateJavascript
             val stops = decodeSasayakiMediaStops(mediaStopsResult)
             if (stops.isEmpty()) {
                 restoredWebView.evaluateJavascript(
                     ReaderPaginationScripts.highlightSasayakiCueInvocation(
-                        pendingTargetMedia.cue.toCueRange(),
+                        pendingTargetMedia.range,
                         reveal = true,
                     ),
                 ) { result ->
@@ -1171,11 +1532,12 @@ fun ReaderWebView(
                         object : WebView.VisualStateCallback() {
                             override fun onComplete(requestId: Long) {
                                 restoredWebView.post {
+                                    if (abandonIfObsolete()) return@post
                                     if (show()) {
                                         commitSasayakiRestoreLanding(progress)
-                                        completePendingSasayakiTargetMediaRestore(
+                                        completePendingReaderPlaybackTargetRestore(
                                             pending = pendingTargetMedia,
-                                            result = SasayakiTargetMediaRestoreResult(
+                                            result = ReaderPlaybackTargetRestoreResult(
                                                 restoredCue = true,
                                             ),
                                         )
@@ -1202,10 +1564,11 @@ fun ReaderWebView(
                         object : WebView.VisualStateCallback() {
                             override fun onComplete(requestId: Long) {
                                 restoredWebView.post {
+                                    if (abandonIfObsolete()) return@post
                                     if (show()) {
-                                        completePendingSasayakiTargetMediaRestore(
+                                        completePendingReaderPlaybackTargetRestore(
                                             pending = pendingTargetMedia,
-                                            result = SasayakiTargetMediaRestoreResult(
+                                            result = ReaderPlaybackTargetRestoreResult(
                                                 restoredCue = false,
                                                 firstStopWasShown = true,
                                                 firstStopProgress = progress,
@@ -1226,12 +1589,12 @@ fun ReaderWebView(
         restoredWebView: WebView,
         chapterIndex: Int,
     ): ReaderRestoreBeforeVisibleAction? {
-        val pendingTargetMedia = pendingSasayakiTargetMediaRestore
+        val pendingTargetMedia = pendingReaderPlaybackTargetRestore
         if (
             pendingTargetMedia != null &&
-            pendingTargetMedia.cue.chapterIndex == chapterIndex
+            pendingTargetMedia.chapterIndex == chapterIndex
         ) {
-            return sasayakiTargetMediaRestoreBeforeVisible(restoredWebView, pendingTargetMedia)
+            return readerPlaybackTargetRestoreBeforeVisible(restoredWebView, pendingTargetMedia)
         }
         val pending = pendingSasayakiRestoreCue ?: return null
         if (!pending.reveal || pending.cue.chapterIndex != chapterIndex) {
@@ -1239,16 +1602,19 @@ fun ReaderWebView(
         }
         return sasayakiCueRestoreBeforeVisible(restoredWebView, pending)
     }
-    suspend fun revealSasayakiCueWithMediaStops(
-        cue: SasayakiMatch,
+    suspend fun revealReaderCueWithMediaStops(
+        range: SasayakiCueRange,
+        chapterIndex: Int,
         reveal: Boolean,
         source: SasayakiCueRevealSource,
-    ): SasayakiCueRevealResult {
-        if (!reveal) {
-            return SasayakiCueRevealResult(
-                progress = revealSasayakiCue(cue, reveal = false),
-                countStatistics = true,
-            )
+        audiobookCue: SasayakiMatch? = null,
+        canPresent: () -> Boolean = { true },
+    ): ReaderPlaybackRevealResult {
+        pageMeasurementScheduler.onForegroundActivity()
+        val displayedChapter = stateHolder.readerPosition.displayedPosition.index
+        val wholeBook = stateHolder.effectiveSettings.viewMode == ReaderViewMode.Continuous
+        if (!canPresent() || !awaitReaderChapterReady(if (wholeBook) chapterIndex else displayedChapter)) {
+            return ReaderPlaybackRevealResult(null, false)
         }
         var holdStarted = false
         var shouldResume = false
@@ -1256,101 +1622,69 @@ fun ReaderWebView(
         fun startHoldIfNeeded() {
             if (!holdStarted) {
                 holdStarted = true
-                shouldResume = sasayakiPlayer?.pauseForAutoPageHold() == true
+                if (audiobookCue != null) shouldResume = sasayakiPlayer?.pauseForAutoPageHold() == true
             }
         }
         suspend fun awaitImageHold() {
-            awaitReaderSasayakiImageHold(
-                imageHoldMillis = imageHoldMillis,
-                isFullscreenImageVisible = { fullscreenImage != null },
-            )
+            awaitReaderSasayakiImageHold(imageHoldMillis, isFullscreenImageVisible = { fullscreenImage != null })
         }
-        suspend fun holdVisibleStop(progress: Double?) {
-            progress?.let { recordSasayakiDisplayedProgress(it, countStatistics = false) }
-            startHoldIfNeeded()
-            awaitImageHold()
-        }
-        suspend fun showStops(stops: List<ReaderSasayakiMediaStop>, countStatistics: Boolean = true) {
-            if (stops.isEmpty()) return
-            startHoldIfNeeded()
-            stops.forEach { stop ->
-                showSasayakiMediaStop(stop, countStatistics = countStatistics)
+        val actions = object : ReaderPlaybackPresentationActions {
+            override suspend fun stopsBeforeCue() = decodeSasayakiMediaStops(evaluateReaderJavascript(
+                ReaderPaginationScripts.sasayakiMediaStopsBeforeCueInvocation(range)))
+            override suspend fun stopsToChapterEnd() = sasayakiMediaStopsToChapterEnd()
+            override suspend fun showStops(stops: List<ReaderSasayakiMediaStop>, countStatistics: Boolean) {
+                if (stops.isEmpty()) return
+                startHoldIfNeeded()
+                for (stop in stops) {
+                    if (!canPresent()) return
+                    showSasayakiMediaStop(stop, countStatistics)
+                    awaitImageHold()
+                }
+            }
+            override suspend fun holdVisibleStop(progress: Double?) {
+                progress?.let { recordSasayakiDisplayedProgress(it, countStatistics = false) }
+                startHoldIfNeeded()
                 awaitImageHold()
             }
+            override suspend fun loadChapter(chapterIndex: Int) = loadSasayakiChapter(chapterIndex) != null
+            override suspend fun restoreTarget(inspectMedia: Boolean, fromChapter: Int): ReaderPlaybackTargetRestoreResult? {
+                val result = if (!inspectMedia && audiobookCue != null) {
+                    val restored = loadSasayakiChapter(chapterIndex,
+                        readerSasayakiCrossChapterInitialProgress(book, audiobookCue, fromChapter), audiobookCue)
+                        ?: return null
+                    ReaderPlaybackTargetRestoreResult(restored)
+                } else {
+                    val initialProgress = if (chapterIndex < fromChapter) {
+                        val count = book.chapters.getOrNull(chapterIndex)?.let { book.bookInfo.chapterInfo[it.href]?.chapterCount } ?: 0
+                        if (count > 0) (range.start.toDouble() / count).coerceIn(0.0, 1.0) else 0.0
+                    } else 0.0
+                    loadReaderPlaybackTargetChapter(chapterIndex, range, inspectMedia, initialProgress, audiobookCue, canPresent)
+                        ?: return null
+                }
+                pendingSasayakiRestoreCue = null
+                return result
+            }
+            override suspend fun reveal(reveal: Boolean) = ReaderPaginationScripts.doubleResult(evaluateReaderJavascript(
+                ReaderPaginationScripts.highlightSasayakiCueInvocation(range, reveal)))
         }
         return try {
-            val currentChapterIndex = stateHolder.readerPosition.displayedPosition.index
-            var countFinalStatistics = true
-            if (cue.chapterIndex == currentChapterIndex) {
-                if (
-                    readerSasayakiShouldHoldMediaStopsBeforeCue(
-                        currentChapterIndex = currentChapterIndex,
-                        cueChapterIndex = cue.chapterIndex,
-                        source = source,
-                        imageHoldMillis = imageHoldMillis,
-                    )
-                ) {
-                    showStops(sasayakiMediaStopsBeforeCue(cue))
-                }
-            } else {
-                when (
-                    readerSasayakiTargetChapterMediaPolicy(
-                        currentChapterIndex = currentChapterIndex,
-                        cueChapterIndex = cue.chapterIndex,
-                        source = source,
-                        imageHoldMillis = imageHoldMillis,
-                    )
-                ) {
-                    ReaderSasayakiTargetChapterMediaPolicy.InspectStopsWithoutPreHold -> {
-                        showStops(sasayakiMediaStopsToChapterEnd())
-                        for (chapterIndex in (currentChapterIndex + 1) until cue.chapterIndex) {
-                            if (loadSasayakiChapter(chapterIndex) == null) {
-                                return SasayakiCueRevealResult(progress = null, countStatistics = false)
-                            }
-                            showStops(sasayakiMediaStopsToChapterEnd())
-                        }
-                        // Keep audio running during the hidden target-chapter restore; hold starts only once a stop is visible.
-                        val targetMediaRestore = loadSasayakiTargetChapterMediaStops(cue)
-                            ?: return SasayakiCueRevealResult(progress = null, countStatistics = false)
-                        if (targetMediaRestore.restoredCue) {
-                            return SasayakiCueRevealResult(progress = null, countStatistics = false)
-                        }
-                        pendingSasayakiRestoreCue = null
-                        countFinalStatistics = false
-                        if (targetMediaRestore.firstStopWasShown) {
-                            holdVisibleStop(targetMediaRestore.firstStopProgress)
-                        }
-                        showStops(targetMediaRestore.remainingStops, countStatistics = false)
-                    }
-                    ReaderSasayakiTargetChapterMediaPolicy.DirectRestore -> {
-                        val revealedDuringRestore = loadSasayakiChapter(
-                            chapterIndex = cue.chapterIndex,
-                            initialProgress = readerSasayakiCrossChapterInitialProgress(
-                                book = book,
-                                cue = cue,
-                                currentChapterIndex = currentChapterIndex,
-                            ),
-                            restoreCue = cue,
-                        )
-                        if (revealedDuringRestore != false) {
-                            return SasayakiCueRevealResult(progress = null, countStatistics = false)
-                        }
-                        pendingSasayakiRestoreCue = null
-                        countFinalStatistics = false
-                    }
-                }
+            if (wholeBook) {
+                if (reveal && chapterIndex >= displayedChapter && imageHoldMillis > 0 &&
+                    source == SasayakiCueRevealSource.NaturalPlayback
+                ) actions.showStops(actions.stopsBeforeCue())
+                if (canPresent()) actions.reveal(reveal)
+                // Continuous scroll callbacks report the section and its chapter-local position together.
+                return ReaderPlaybackRevealResult(null, false)
             }
-            SasayakiCueRevealResult(
-                progress = revealSasayakiCue(cue, reveal = true),
-                countStatistics = countFinalStatistics,
-            )
+            revealReaderPlaybackWithMediaStops(chapterIndex, reveal, source, imageHoldMillis,
+                currentChapter = { stateHolder.readerPosition.displayedPosition.index }, actions, canPresent)
         } finally {
             if (shouldResume) sasayakiPlayer?.resumeAfterAutoPageHold()
         }
     }
     suspend fun armSasayakiScreenEndStop(cue: SasayakiMatch) {
         if (!sasayakiSettings.pauseAtScreenEnd) return
-        if (effectiveSettings.viewMode != ReaderViewMode.VisualNovel) return
+        if (effectiveSettings.viewMode != ReaderViewMode.Paginated || !effectiveSettings.paragraphMode) return
         val player = sasayakiPlayer ?: return
         if (!player.isPlaying) return
         val lastCueId = ReaderPaginationScripts.jsonStringResult(
@@ -1371,24 +1705,56 @@ fun ReaderWebView(
         activeSasayakiCue = cue
         // Audiobook mode always follows the spoken line, whatever the auto-scroll preference says.
         val followCue = reveal || audiobookMode
+        lastSasayakiCue = PendingSasayakiCue(cue, followCue, source)
         val targetWebView = webView
         if (targetWebView == null || stateHolder.isWebViewRestoring) {
             pendingSasayakiCue = PendingSasayakiCue(cue = cue, reveal = followCue, source = source)
             return
         }
         pendingSasayakiCue = null
-        cancelSasayakiAutoPage()
+        if (source == SasayakiCueRevealSource.MatchRefresh) {
+            pageMeasurementScheduler.onForegroundActivity()
+            targetWebView.evaluateJavascript(
+                ReaderPaginationScripts.highlightSasayakiCueInvocation(
+                    cue.toCueRange(), reveal = false,
+                ),
+                null,
+            )
+            return
+        }
+        cancelReaderAutoPage()
         sasayakiAutoPageJob = scope.launch {
-            val progress = revealSasayakiCueWithMediaStops(
-                cue = cue,
+            val progress = revealReaderCueWithMediaStops(
+                range = cue.toCueRange(),
+                chapterIndex = cue.chapterIndex,
+                audiobookCue = cue,
                 reveal = followCue,
                 source = source,
             )
             progress.progress?.let {
                 recordSasayakiDisplayedProgress(it, countStatistics = progress.countStatistics)
+                updateParagraphPageCues(targetWebView)
             }
             armSasayakiScreenEndStop(cue)
         }
+    }
+    LaunchedEffect(
+        pendingSasayakiMatchUpdate,
+        webView,
+        sasayakiAutoPageJob,
+        lookupPopups.isNotEmpty(),
+        fullscreenImage,
+        stateHolder.isWebViewRestoring,
+    ) {
+        val update = pendingSasayakiMatchUpdate ?: return@LaunchedEffect
+        if (lookupPopups.isNotEmpty() || fullscreenImage != null || stateHolder.isWebViewRestoring) return@LaunchedEffect
+        // Updating cue targets can replace DOM text nodes; wait for lookup and media holds to finish.
+        awaitReaderSasayakiPresentationIdle(webView?.readerNativeSelectionState()) { sasayakiAutoPageJob }
+        if (pendingSasayakiMatchUpdate !== update) return@LaunchedEffect
+        if (stateHolder.lookupPopups.isNotEmpty() || fullscreenImage != null || stateHolder.isWebViewRestoring) return@LaunchedEffect
+        sasayakiMatchData = update.data
+        pendingSasayakiMatchUpdate = null
+        sasayakiPlayer?.updateMatchData(update.data)
     }
     LaunchedEffect(
         webView,
@@ -1398,35 +1764,81 @@ fun ReaderWebView(
     ) {
         val pending = pendingSasayakiCue ?: return@LaunchedEffect
         if (stateHolder.isWebViewRestoring || webView == null) return@LaunchedEffect
-        if (pending.cue.chapterIndex != readerPosition.displayedPosition.index) {
+        if (!continuousBook && pending.cue.chapterIndex != readerPosition.displayedPosition.index) {
             pendingSasayakiCue = null
             return@LaunchedEffect
         }
         dispatchSasayakiCueToReader(pending.cue, pending.reveal, pending.source)
     }
+    val ttsPresenter: suspend (TtsSentence, Boolean, ReaderTtsPresentationSource) -> Unit = present@{ sentence, allowImages, source ->
+        val presentationContext = currentCoroutineContext()
+        val restoring = source != ReaderTtsPresentationSource.Playback
+        val directJump = !restoring && !ttsViewModel.playback.state.value.playing
+        fun presentation() = readerTtsPresentation(
+            ttsViewModel.playback.state.value, sentence,
+            if (continuousBook) sentence.chapter else stateHolder.readerPosition.displayedPosition.index,
+            sasayakiSettings.autoScroll, restoring, directJump,
+            passiveRestore = source == ReaderTtsPresentationSource.DocumentRestore,
+        )
+        val mode = presentation()
+        if (mode == ReaderTtsPresentation.None) return@present
+        val foreground = view.findViewTreeLifecycleOwner()?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true
+        if (foreground && ttsAvailable) {
+            val result = revealReaderCueWithMediaStops(
+                range = ReaderSasayakiCues.ttsCue(sentence),
+                chapterIndex = sentence.chapter,
+                reveal = mode == ReaderTtsPresentation.Follow,
+                source = if (allowImages) SasayakiCueRevealSource.NaturalPlayback else SasayakiCueRevealSource.DirectJump,
+                canPresent = { presentationContext.isActive && presentation() == mode },
+            )
+            if (mode == ReaderTtsPresentation.Follow) result.progress?.let {
+                recordSasayakiDisplayedProgress(it, countStatistics = result.countStatistics)
+            }
+        } else if (mode == ReaderTtsPresentation.Follow && sentence.imageBefore && allowImages) {
+            delay(sasayakiImageHoldMillis(sasayakiSettings.imageHoldSeconds))
+        }
+    }
+    ttsViewModel.playback.imageHoldMillis = if (sasayakiSettings.autoScroll) {
+        sasayakiImageHoldMillis(sasayakiSettings.imageHoldSeconds)
+    } else 0L
+    val currentTtsPresenter = rememberUpdatedState(ttsPresenter)
+    DisposableEffect(ttsViewModel) {
+        ttsViewModel.playback.presentSentence = { sentence, images -> currentTtsPresenter.value(sentence, images, ReaderTtsPresentationSource.Playback) }
+        onDispose { ttsViewModel.playback.presentSentence = null }
+    }
+    LaunchedEffect(ttsAvailable, ttsState.started, ttsState.playing, webView, stateHolder.isWebViewRestoring) {
+        if (ttsAvailable && ttsState.started && !stateHolder.isWebViewRestoring) ttsState.sentence?.let { currentTtsPresenter.value(it, false, ReaderTtsPresentationSource.DocumentRestore) }
+        else if (!ttsAssociated && !stateHolder.isWebViewRestoring) {
+            webView?.evaluateJavascript(ReaderPaginationScripts.clearSasayakiCueInvocation(), null)
+        }
+    }
+    val sasayakiCallbacks = rememberReaderSasayakiCallbacks(
+        onCue = ::dispatchSasayakiCueToReader,
+        onClearCue = {
+            cancelReaderAutoPage()
+            lastSasayakiCue = null
+            pendingSasayakiCue = null
+            pendingSasayakiRestoreCue = null
+            webView?.evaluateJavascript(ReaderPaginationScripts.clearSasayakiCueInvocation(), null)
+        },
+    )
     LaunchedEffect(bookRoot, isSasayakiMatchLoaded, isSasayakiPlaybackLoaded, sasayakiPlaybackData) {
-        cancelSasayakiAutoPage()
+        cancelReaderAutoPage()
         sasayakiPlayer?.release()
-        sasayakiPlayer = if (bookRoot != null && isSasayakiMatchLoaded && isSasayakiPlaybackLoaded) {
+        sasayakiPlayer = if (bookRoot != null && sasayakiPlaybackRepository != null && isSasayakiMatchLoaded && isSasayakiPlaybackLoaded) {
             SasayakiPlayer(
                 bookId = bookId,
                 bookRoot = bookRoot,
-                playbackRepository = BookSasayakiPlaybackRepository(bookRoot, bookRepository),
+                playbackRepository = sasayakiPlaybackRepository,
                 bookTitle = book.title,
                 bookCoverFile = sasayakiCoverFile,
                 matchData = sasayakiMatchData,
                 initialPlayback = sasayakiPlaybackData,
-                getCurrentChapterIndex = { stateHolder.readerPosition.displayedPosition.index },
-                onCue = { cue, reveal, source ->
-                    dispatchSasayakiCueToReader(cue, reveal, source)
+                getCurrentChapterIndex = {
+                    stateHolder.readerPosition.displayedPosition.index.takeIf { !stateHolder.effectiveSettings.viewMode.usesContinuousScroll }
                 },
-                onClearCue = {
-                    cancelSasayakiAutoPage()
-                    activeSasayakiCue = null
-                    pendingSasayakiCue = null
-                    pendingSasayakiRestoreCue = null
-                    webView?.evaluateJavascript(ReaderPaginationScripts.clearSasayakiCueInvocation(), null)
-                },
+                onCue = sasayakiCallbacks.onCue,
+                onClearCue = sasayakiCallbacks.onClearCue,
                 playbackServiceRuntime = sasayakiPlaybackServiceRuntime,
             )
         } else {
@@ -1449,8 +1861,73 @@ fun ReaderWebView(
             SasayakiAudiobookInfo.Empty
         }
     }
+    val currentSyncFlush = rememberUpdatedState<suspend (String) -> Unit> { key ->
+        if (bookRoot?.name?.syncKey() == key) withContext(Dispatchers.Main.immediate) {
+            onFlushBookmarkSaves()
+            sasayakiPlayer?.flushSaves()
+        }
+    }
+    val currentSyncStop = rememberUpdatedState<suspend (String) -> Unit> { key ->
+        if (bookRoot?.name?.syncKey() == key) withContext(Dispatchers.Main.immediate) {
+            flushStatistics()
+            statisticsTracker?.stop(currentDisplayedCharacter())
+            syncStatisticsState()
+            bookDeleted = true
+            onFlushBookmarkSaves()
+            cancelReaderAutoPage()
+            val player = sasayakiPlayer
+            player?.stopPlayback()
+            player?.flushSaves()
+            player?.release()
+            sasayakiPlayer = null
+            onClose()
+        }
+    }
+    val currentSyncApply = rememberUpdatedState<suspend (String, SyncBook, Boolean, Boolean, Boolean) -> Unit> { key, syncedBook, bookmarkChanged, audiobookChanged, highlightsChanged ->
+        if (bookRoot?.name?.syncKey() == key && !bookDeleted) withContext(Dispatchers.Main.immediate) {
+            if (bookmarkChanged) {
+                book.bookInfo.resolveTtuCharacterPosition(syncedBook.bookmark!!.value.characterCount)?.let { position ->
+                    applyingBookmark = true
+                    stateHolder.applySyncedBookmark(ReaderChapterPosition(position.spineIndex, position.progress))
+                    resetStatisticsBaseline()
+                }
+            }
+            if (highlightsChanged) highlights = bookRepository.loadHighlights(bookRoot)
+            if (audiobookChanged) {
+                bookRepository.loadSasayakiPlayback(bookRoot)?.let { sasayakiPlayer?.applySyncedPlayback(it) }
+            }
+            statisticsTracker?.applySessions(syncedBook.sessions)
+            syncStatisticsState()
+        }
+    }
+    val currentSyncMatch = rememberUpdatedState<suspend (String) -> Unit> { key ->
+        if (bookRoot?.name?.syncKey() == key) withContext(Dispatchers.Main.immediate) {
+            val savedMatch = bookRepository.loadSasayakiMatch(bookRoot)
+            val match = sasayakiTranscriptionViewModel.matchForReader(bookRoot, savedMatch)
+            sasayakiSheetMatchData = match
+            pendingSasayakiMatchUpdate = PendingSasayakiMatchUpdate(match)
+        }
+    }
+    DisposableEffect(bookRoot) {
+        val sync = appContainer.googleDriveSyncManager
+        sync.flushReader = { currentSyncFlush.value(it) }
+        sync.stopReader = { currentSyncStop.value(it) }
+        sync.store.applyReaderState = { key, book, bookmarkChanged, audiobookChanged, highlightsChanged ->
+            currentSyncApply.value(key, book, bookmarkChanged, audiobookChanged, highlightsChanged)
+        }
+        sync.reloadSyncedMatch = { currentSyncMatch.value(it) }
+        onDispose {
+            sync.flushReader = null
+            sync.stopReader = null
+            sync.store.applyReaderState = null
+            sync.reloadSyncedMatch = null
+        }
+    }
     DisposableEffect(Unit) {
-        onDispose { sasayakiPlayer?.release() }
+        onDispose {
+            paragraphPlayback.clear()
+            sasayakiPlayer?.release()
+        }
     }
     sasayakiPlayer?.autoScroll = sasayakiSettings.autoScroll || audiobookMode
     sasayakiPlayer?.pauseAtScreenEnd = sasayakiSettings.pauseAtScreenEnd
@@ -1479,10 +1956,27 @@ fun ReaderWebView(
             settings = effectiveSettings,
             sasayakiEnabled = sasayakiSettings.enabled,
             hasSasayakiAudio = sasayakiPlayer?.hasAudio == true,
+            hasLookupPopup = stateHolder.lookupPopups.isNotEmpty(),
+            hasStartedTts = ttsAvailable && ttsViewModel.playback.state.value.let { it.bookId == ttsBookId && it.started },
         )
         if (!keyEvent.consumed) return@rememberUpdatedState false
         when (val action = keyEvent.action) {
             is ReaderHardwareKeyAction.ReaderNavigation -> navigateReaderPage(action.direction)
+            is ReaderHardwareKeyAction.PopupTermNavigation -> {
+                val direction = when (action.direction) {
+                    PopupTermNavigationDirection.Previous -> "previous"
+                    PopupTermNavigationDirection.Next -> "next"
+                }
+                webView?.evaluateJavascript(
+                    "window.hoshiReaderPopupHost && window.hoshiReaderPopupHost.navigateTopTerm('$direction')",
+                    null,
+                )
+            }
+            is ReaderHardwareKeyAction.TtsSentenceNavigation -> {
+                ttsViewModel.stopPreview()
+                if (action.direction == ReaderNavigationDirection.Forward) ttsViewModel.playback.next()
+                else ttsViewModel.playback.previous()
+            }
             ReaderHardwareKeyAction.SasayakiSeekBackward -> {
                 sasayakiPlayer?.previousCue()
             }
@@ -1499,10 +1993,10 @@ fun ReaderWebView(
     }
     val keepScreenOn = ReaderScreenAwake.shouldKeepScreenOn(
         keepScreenOnWhileReading = effectiveSettings.keepScreenOnWhileReading,
-        sasayakiIsPlaying = sasayakiPlayer?.isPlaying == true,
+        sasayakiIsPlaying = sasayakiPlayer?.isPlaying == true || ttsState.playing,
         sasayakiAutoScroll = sasayakiSettings.autoScroll,
         sasayakiWaitingForContinue = sasayakiPlayer?.isWaitingForContinue == true,
-    )
+    ) || sasayakiTranscriptionState.running
     DisposableEffect(context, keepScreenOn) {
         val window = context.findActivity()?.window
         if (keepScreenOn) {
@@ -1517,11 +2011,13 @@ fun ReaderWebView(
 
     var lastInactiveAtMillis by remember { mutableStateOf<Long?>(null) }
     val currentLifecycleResume = rememberUpdatedState {
+        if (ttsAvailable && ttsState.started) ttsState.sentence?.let { sentence -> scope.launch { currentTtsPresenter.value(sentence, false, ReaderTtsPresentationSource.Foreground) } }
         val inactiveAt = lastInactiveAtMillis
         lastInactiveAtMillis = null
         val plan = readerLifecycleAutoSyncPlan(
             event = ReaderLifecycleAutoSyncEvent.Resume,
             inactiveElapsedMillis = inactiveAt?.let { SystemClock.elapsedRealtime() - it },
+            provider = syncProvider,
         )
         if (plan.importOnForeground) {
             onForegroundAutoSyncImport()
@@ -1543,6 +2039,9 @@ fun ReaderWebView(
         }
     }
     val currentLifecycleDispose = rememberUpdatedState {
+        flushStatistics()
+        statisticsTracker?.stop(currentDisplayedCharacter())
+        syncStatisticsState()
         val plan = readerLifecycleAutoSyncPlan(ReaderLifecycleAutoSyncEvent.Dispose)
         if (plan.flushPendingProgressSave) {
             webView?.flushPendingProgressSave()
@@ -1602,12 +2101,13 @@ fun ReaderWebView(
             controller?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
-    LaunchedEffect(context, view, focusMode) {
+    val isFullscreenImageVisible = fullscreenImage != null
+    LaunchedEffect(context, view, focusMode, isFullscreenImageVisible) {
         val activity = context.findActivity()
         val controller = activity?.window?.let { window ->
             WindowCompat.getInsetsController(window, view)
         } ?: return@LaunchedEffect
-        val visibility = readerSystemBarVisibility(focusMode)
+        val visibility = readerSystemBarVisibility(focusMode, isFullscreenImageVisible)
         if (visibility.showStatusBar) {
             controller.show(WindowInsetsCompat.Type.statusBars())
         } else {
@@ -1691,17 +2191,45 @@ fun ReaderWebView(
         resumeAudiobookFollow()
         player.playCue(cue, stop = !player.isPlaying)
     }
-    val showSasayakiTopToggle = sasayakiSettings.enabled &&
-        sasayakiSettings.showReaderToggle &&
-        (sasayakiPlayer?.hasAudio == true || sasayakiPlaybackData.hasStoredAudioSource())
+    fun ttsAtReadingPosition(startPlayback: Boolean) {
+        if (!ttsAvailable) return
+        val position = readerPosition.displayedPosition
+        val count = book.bookInfo.chapterInfo[book.chapters[position.index].href]?.chapterCount ?: 0
+        val offset = (position.progress * count).toInt()
+        if (startPlayback) ttsViewModel.playback.startAt(position.index, offset)
+        else ttsViewModel.playback.prepareAt(position.index, offset)
+    }
+    val topPlaybackControl = readerTopPlaybackControl(
+        settings = sasayakiSettings,
+        tts = if (hasStartedTtsSession) {
+            ReaderTopPlaybackControl(ttsState.playing || ttsLookupPause.pending) {
+                ttsViewModel.stopPreview()
+                if (ttsLookupPause.pending) {
+                    ttsLookupPause.clear()
+                    ttsViewModel.playback.pause()
+                } else {
+                    ttsViewModel.playback.toggle()
+                }
+            }
+        } else null,
+        sasayaki = sasayakiPlayer?.takeIf { it.hasAudio }?.let { player ->
+            ReaderTopPlaybackControl(player.isPlaying || sasayakiWasPausedByLookup) {
+                if (sasayakiWasPausedByLookup) {
+                    stateHolder.sasayakiLookupPause.clear()
+                } else {
+                    handleSasayakiTogglePlayback()
+                }
+            }
+        },
+    )
     val reserveSasayakiTopToggle = remember(bookRoot, sasayakiSettings) {
         readerShouldReserveSasayakiTopToggle(bookRoot, sasayakiSettings)
     }
     val contentChromeInsets = readerContentChromeInsets(
         state = chromeState,
         settings = effectiveSettings,
-        showSasayakiToggle = reserveSasayakiTopToggle || showSasayakiTopToggle,
-        showStatisticsToggle = effectiveSettings.enableStatistics && effectiveSettings.showStatisticsToggle,
+        showSasayakiToggle = reserveSasayakiTopToggle || topPlaybackControl != null,
+        showStatisticsToggle = effectiveSettings.showStatisticsToggle,
         focusMode = focusMode,
         topSystemInsetDp = stableStatusBarPadding.value.roundToInt().coerceAtLeast(0),
     )
@@ -1710,29 +2238,18 @@ fun ReaderWebView(
         focusMode = focusMode,
         settings = effectiveSettings,
     ).dp
-    val onSasayakiTopToggle = sasayakiPlayer
-        ?.takeIf { showSasayakiTopToggle && it.hasAudio }
-        ?.let { player ->
-            ({
-                if (sasayakiWasPausedByLookup) {
-                    stateHolder.clearSasayakiPauseState()
-                } else {
-                    player.togglePlayback()
-                }
-            })
-        }
     val chromeLayout = readerChromeLayout(
         chromeState,
         effectiveSettings,
         progressDisplay = progressDisplay,
-        showSasayakiToggle = reserveSasayakiTopToggle || showSasayakiTopToggle,
-        showStatisticsToggle = effectiveSettings.enableStatistics && effectiveSettings.showStatisticsToggle,
+        showSasayakiToggle = reserveSasayakiTopToggle || topPlaybackControl != null,
+        showStatisticsToggle = effectiveSettings.showStatisticsToggle,
         focusMode = focusMode,
     )
     val chromeVisibility = readerChromeVisibility(
         focusMode = focusMode,
-        hasStatisticsToggle = effectiveSettings.enableStatistics && effectiveSettings.showStatisticsToggle,
-        hasSasayakiToggle = onSasayakiTopToggle != null,
+        hasStatisticsToggle = effectiveSettings.showStatisticsToggle,
+        hasSasayakiToggle = topPlaybackControl != null,
         hasBackJump = stateHolder.backTargetPosition != null,
         hasForwardJump = stateHolder.forwardTargetPosition != null,
     )
@@ -1766,12 +2283,18 @@ fun ReaderWebView(
                     bottom = contentChromeInsets.bottomDp.dp,
                 ),
         ) {
+            ReaderPageCounter(
+                book = book, bookRoot = bookRoot, profileId = profileState.effectiveProfileId, settings = effectiveSettings,
+                viewportSize = stateHolder.webViewViewportSize, readerReady = !stateHolder.isWebViewRestoring,
+                contentLanguage = contentLanguageProfile, fontManager = fontManager,
+                repository = appContainer.readerPageCountRepository, bookRepository = bookRepository,
+                onCountsChanged = { pageCounts = it }, modifier = Modifier.fillMaxSize(),
+                scheduler = pageMeasurementScheduler,
+            )
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val viewportHorizontalPadding = maxWidth * layoutSettings.continuousViewportHorizontalPaddingRatio.toFloat()
-                val viewportVerticalPadding = maxHeight * layoutSettings.continuousViewportVerticalPaddingRatio.toFloat()
                 val readerLookupPopupViewport = ReaderLookupPopupViewport(
-                    width = (maxWidth.value - viewportHorizontalPadding.value * 2f).coerceAtLeast(0f).toDouble(),
-                    height = (maxHeight.value - viewportVerticalPadding.value * 2f).coerceAtLeast(0f).toDouble(),
+                    width = maxWidth.value.toDouble(),
+                    height = maxHeight.value.toDouble(),
                 )
                 val readerRootSelectionHighlightPayload = remember(
                     rootSelectionHighlight,
@@ -1795,6 +2318,7 @@ fun ReaderWebView(
                     readerLookupPopupViewport,
                     sasayakiWasPausedByLookup,
                     sasayakiPlayer?.isPlaying == true,
+                    ttsAvailable, ttsState.playing, ttsState.canStart, ttsLookupPause.resumeAction,
                     readerPopupIframeUrl,
                     rootSelectionHighlight,
                 ) {
@@ -1804,6 +2328,9 @@ fun ReaderWebView(
                         viewport = readerLookupPopupViewport,
                         sasayakiWasPaused = sasayakiWasPausedByLookup,
                         sasayakiIsPlaying = sasayakiPlayer?.isPlaying == true,
+                        ttsAvailable = ttsAvailable && ttsState.canStart,
+                        ttsIsPlaying = ttsState.playing,
+                        ttsWasPaused = ttsLookupPause.pending,
                         iframeUrl = readerPopupIframeUrl,
                         rootSelectionHighlight = rootSelectionHighlight,
                     )
@@ -1815,89 +2342,116 @@ fun ReaderWebView(
                         sasayakiSettings = sasayakiSettings,
                         systemDark = systemDarkTheme,
                     )
-                    ChapterWebView(
-                        book = book,
-                        chapterPosition = readerPosition.loadPosition,
-                        chapterFragment = readerPosition.loadFragment,
-                        webViewViewportSize = stateHolder.webViewViewportSize,
-                        onReaderViewportSizeChanged = { size ->
-                            val shouldResumeLookupAudio = stateHolder.lookupPopups.isNotEmpty() &&
-                                stateHolder.sasayakiWasPausedByLookup
-                            if (stateHolder.updateViewportSize(size)) {
-                                rootSelectionHighlight = null
-                                if (shouldResumeLookupAudio) {
-                                    resumeSasayakiAfterLookupIfNeeded()
+                    val generation = stateHolder.webViewGeneration
+                    val restoreEpoch = stateHolder.webViewRestoreEpoch
+                    val restoreChapterIndex = readerPosition.loadPosition.index
+                    key(generation) {
+                        ChapterWebView(
+                            book = book,
+                            chapterPosition = readerPosition.loadPosition,
+                            chapterFragment = readerPosition.loadFragment,
+                            webViewViewportSize = stateHolder.webViewViewportSize,
+                            onReaderViewportSizeChanged = { size ->
+                                if (stateHolder.updateViewportSize(size)) {
+                                    rootSelectionHighlight = null
                                 }
-                            }
-                        },
-                        onWebViewReady = { webView = it },
-                        isWebViewRestoring = stateHolder.isWebViewRestoring,
-                        webViewRestoreEpoch = stateHolder.webViewRestoreEpoch,
-                        onRestoreStarted = stateHolder::markWebViewRestoring,
-                        onRestoreCompleted = stateHolder::markWebViewRestored,
-                        onNextChapter = {
-                            goToNextChapter()
-                        },
-                        onPreviousChapter = {
-                            goToPreviousChapter()
-                        },
-                        onSaveBookmark = { progress ->
-                            saveDisplayedProgress(progress)
-                        },
-                        onDisplayProgress = { progress ->
-                            displayPagedTurnProgress(progress)
-                        },
-                        onContinuousScrollDisplayProgress = { progress, restoreEpoch ->
-                            displayContinuousScrollProgress(progress, restoreEpoch)
-                        },
-                        onContinuousScrollProgress = { progress, restoreEpoch ->
-                            saveContinuousScrollProgress(progress, restoreEpoch)
-                        },
-                        onInternalLink = { target ->
-                            closeLookupPopupsAndSelection()
-                            jumpToPositionWithHistory(target.position, target.fragment)
-                        },
-                        scanNonJapaneseText = dictionarySettings.scanNonJapaneseText,
-                        selectionScanLength = readerSelectionMaxLength(dictionarySettings),
-                        contentLanguageProfile = popupContentLanguageProfile,
-                        readerSettings = layoutSettings,
-                        chapterHighlightsJson = ReaderHighlights.chapterHighlightsJson(
-                            highlights = highlights.orEmpty(),
-                            bookInfo = book.bookInfo,
-                            chapter = loadChapter,
-                        ),
-                        chapterSasayakiCuesJson = ReaderSasayakiCues.chapterCuesJson(
-                            matchData = sasayakiMatchData,
-                            chapterIndex = readerPosition.loadPosition.index,
-                        ),
-                        sasayakiTextColor = currentSasayakiColors.textColor,
-                        sasayakiBackgroundColor = currentSasayakiColors.backgroundColor,
-                        onTextSelected = handleTextSelected,
-                        onClearLookupPopup = ::closeLookupPopupsAndSelection,
-                        onReaderTapOutside = ::handleReaderTapOutside,
-                        onSasayakiVnBlankTap = ::handleSasayakiVnBlankTap,
-                        onSasayakiVnAdvanceScreen = ::advanceVisibleVnScreenAndPlay,
-                        onReaderInteraction = ::handleReaderInteraction,
-                        onImageTapped = ::openFullscreenImage,
-                        onHighlightCreated = ::addHighlight,
-                        readerPopupBridgeHolder = readerPopupBridgeHolder,
-                        readerPopupResourceHandler = readerPopupResourceHandler,
-                        readerPopupFrames = readerLookupPopupPayloads,
-                        fontManager = fontManager,
-                        systemDark = systemDarkTheme,
-                        onBeforeRestoreVisible = { restoredWebView ->
-                            sasayakiRestoreBeforeVisibleAction(
-                                restoredWebView = restoredWebView,
-                                chapterIndex = readerPosition.loadPosition.index,
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(
-                                horizontal = viewportHorizontalPadding,
-                                vertical = viewportVerticalPadding,
+                            },
+                            onPageChanged = { page ->
+                                if (generation == stateHolder.webViewGeneration && restoreEpoch == stateHolder.webViewRestoreEpoch) {
+                                    pageLocation = restoreChapterIndex to page
+                                }
+                            },
+                            onWebViewReady = { webView = it },
+                            onRendererTerminated = { terminatedView ->
+                                if (webView === terminatedView && stateHolder.onRendererTerminated(
+                                        ReaderRendererTermination(generation),
+                                    )
+                                ) {
+                                    webView = null
+                                    pendingSasayakiCue = readerSasayakiCueAfterRendererTermination(
+                                        pendingCue = pendingSasayakiCue,
+                                        pendingRestoreCue = pendingSasayakiRestoreCue,
+                                        pendingTargetMediaCue = pendingReaderPlaybackTargetRestore?.audiobookCue,
+                                        lastCue = lastSasayakiCue,
+                                    )
+                                    cancelReaderAutoPage()
+                                    closeLookupPopupsAndSelection()
+                                }
+                            },
+                            isWebViewRestoring = stateHolder.isWebViewRestoring,
+                            webViewRestoreEpoch = stateHolder.webViewRestoreEpoch,
+                            onRestoreStarted = stateHolder::markWebViewRestoring,
+                            onBeforeDocumentLoad = { pageMeasurementScheduler.setReaderReady(false) },
+                            onRestoreCompleted = {
+                                if (generation == stateHolder.webViewGeneration && restoreEpoch == stateHolder.webViewRestoreEpoch) {
+                                    stateHolder.markWebViewRestored()
+                                    if (applyingBookmark) {
+                                        applyingBookmark = false
+                                        resetStatisticsBaseline()
+                                    }
+                                    stateHolder.takeSearchHighlight(restoreChapterIndex, restoreEpoch)?.let { highlight ->
+                                        webView?.evaluateJavascript(ReaderPaginationScripts.showSearchHighlightInvocation(highlight), null)
+                                    }
+                                }
+                            },
+                            onSaveBookmark = { progress ->
+                                saveDisplayedProgress(progress)
+                            },
+                            onContinuousPosition = { position, epoch, settled ->
+                                acceptContinuousPosition(position, epoch, settled)
+                            },
+                            onInternalLink = { target ->
+                                closeLookupPopupsAndSelection()
+                                jumpToPositionWithHistory(target.position, target.fragment)
+                            },
+                            scanNonJapaneseText = dictionarySettings.scanNonJapaneseText,
+                            selectionScanLength = readerSelectionMaxLength(dictionarySettings),
+                            contentLanguageProfile = popupContentLanguageProfile,
+                            readerSettings = effectiveSettings,
+                            chapterHighlightsJson = if (effectiveSettings.viewMode.usesContinuousScroll) {
+                                remember(book, highlights) { ReaderHighlights.bookHighlightsJson(highlights.orEmpty(), book) }
+                            } else ReaderHighlights.chapterHighlightsJson(
+                                highlights = highlights.orEmpty(),
+                                bookInfo = book.bookInfo,
+                                chapter = loadChapter,
                             ),
-                    )
+                            chapterSasayakiCuesJson = chapterCuesJson,
+                            chapterCuesReady = chapterCuesReady,
+                            chapterCuesVersion = ttsCueVersion.takeIf { prepareTtsChapterCues },
+                            // A local function reference compares equal even when its captured tracker changes.
+                            onNavigatePage = { direction -> navigateReaderPage(direction) },
+                            onPageCuesReady = { readyView ->
+                                if (prepareTtsChapterCues && currentTtsCueVersion === ttsCueVersion) {
+                                    installedTtsChapterCues = InstalledTtsChapterCues(ttsCueVersion, readyView.tag)
+                                }
+                                updateParagraphPageCues(readyView)
+                            },
+                            sasayakiTextColor = currentSasayakiColors.textColor,
+                            sasayakiBackgroundColor = currentSasayakiColors.backgroundColor,
+                            onTextSelected = handleTextSelected,
+                            onClearLookupPopup = ::closeLookupPopupsAndSelection,
+                            onReaderTapOutside = ::handleReaderTapOutside,
+                            onReaderInteraction = ::handleReaderInteraction,
+                            onReaderInput = pageMeasurementScheduler::onForegroundActivity,
+                            onImageTapped = ::openFullscreenImage,
+                            onHighlightChanged = ::changeHighlight,
+                            ttsEnabled = ttsEnabled,
+                            onTtsReplacementSelected = { selection -> if (ttsEnabled) ttsSelection = selection },
+                            readerPopupBridgeHolder = readerPopupBridgeHolder,
+                            readerPopupResourceHandler = readerPopupResourceHandler,
+                            readerPopupFrames = readerLookupPopupPayloads,
+                            fontManager = fontManager,
+                            documentCache = if (effectiveSettings.viewMode == ReaderViewMode.Continuous) appContainer.readerBookDocumentCache else null,
+                            systemDark = systemDarkTheme,
+                            onBeforeRestoreVisible = { restoredWebView ->
+                                sasayakiRestoreBeforeVisibleAction(
+                                    restoredWebView = restoredWebView,
+                                    chapterIndex = readerPosition.loadPosition.index,
+                                )
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
                 ReaderLookupPopupIframeSync(
                     webView = webView,
@@ -1917,7 +2471,7 @@ fun ReaderWebView(
             settings = effectiveSettings,
             progressDisplay = progressDisplay,
             colors = readerChromeColors(effectiveSettings, systemDarkTheme),
-            onStatisticsToggle = if (effectiveSettings.enableStatistics && effectiveSettings.showStatisticsToggle) {
+            onStatisticsToggle = if (effectiveSettings.showStatisticsToggle) {
                 ::toggleStatisticsTracking
             } else {
                 null
@@ -1935,8 +2489,8 @@ fun ReaderWebView(
                     navigateJumpForward()
                 }
             },
-            onSasayakiToggle = onSasayakiTopToggle,
-            sasayakiPlaying = sasayakiPlayer?.isPlaying == true || sasayakiWasPausedByLookup,
+            onSasayakiToggle = topPlaybackControl?.onToggle,
+            sasayakiPlaying = topPlaybackControl?.isPlaying == true,
             visibility = topInfoVisibility,
             metrics = topChromeMetrics,
             modifier = Modifier
@@ -1957,12 +2511,13 @@ fun ReaderWebView(
             colors = readerChromeColors(effectiveSettings, systemDarkTheme),
             metrics = bottomChromeMetrics,
             focusMode = focusMode,
-            sasayakiPlaybackControls = sasayakiBottomPlaybackControls,
-            sasayakiPlaying = sasayakiPlayer?.isPlaying == true,
+            sasayakiPlaybackControls = if (hasStartedTtsSession) sasayakiBottomPlaybackControls.copy(visible = sasayakiSettings.showReaderBottomPlaybackControls) else sasayakiBottomPlaybackControls,
+            sasayakiPlaying = if (ttsAvailable) ttsState.playing else sasayakiPlayer?.isPlaying == true,
             onTapSafeArea = ::handleReaderTapOutside,
-            onSasayakiSkipBackward = { performSasayakiBottomSkipAction(sasayakiBottomSkipButtonActions.left) },
-            onSasayakiTogglePlayback = ::handleSasayakiTogglePlayback,
-            onSasayakiSkipForward = { performSasayakiBottomSkipAction(sasayakiBottomSkipButtonActions.right) },
+            onSasayakiSkipBackward = { if (ttsAvailable) { if (sasayakiBottomSkipButtonActions.left == ReaderSasayakiBottomSkipButtonAction.Backward) ttsViewModel.playback.previous() else ttsViewModel.playback.next() } else performSasayakiBottomSkipAction(sasayakiBottomSkipButtonActions.left) },
+            onSasayakiTogglePlayback = { if (ttsAvailable) ttsViewModel.playback.toggle() else handleSasayakiTogglePlayback() },
+            onSasayakiSkipForward = { if (ttsAvailable) { if (sasayakiBottomSkipButtonActions.right == ReaderSasayakiBottomSkipButtonAction.Backward) ttsViewModel.playback.previous() else ttsViewModel.playback.next() } else performSasayakiBottomSkipAction(sasayakiBottomSkipButtonActions.right) },
+            onRestartSentence = { if (ttsAvailable) ttsViewModel.playback.restartCurrentSentence() else sasayakiPlayer?.restartCurrentCue() },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
         if (audiobookTransport.visible) {
@@ -1997,12 +2552,10 @@ fun ReaderWebView(
             menuExpanded = showReaderMenu,
             onDismissMenu = stateHolder::dismissReaderMenu,
             onGoTo = stateHolder::openGoToFromMenu,
-            onAppearance = stateHolder::openAppearanceFromMenu,
-            onStatistics = if (effectiveSettings.enableStatistics) {
-                stateHolder::openStatisticsFromMenu
-            } else {
-                null
-            },
+            onDisplaySettings = stateHolder::openDisplaySettingsFromMenu,
+            onReadingSettings = stateHolder::openAppearanceFromMenu,
+            onStatistics = stateHolder::openStatisticsFromMenu,
+            onTts = if (ttsAvailable) ({ stateHolder.dismissReaderMenu(); ttsAtReadingPosition(false); showTts = true }) else null,
             onSasayaki = if (sasayakiSettings.enabled && bookRoot != null) {
                 {
                     stateHolder.openSasayakiFromMenu(
@@ -2020,21 +2573,24 @@ fun ReaderWebView(
         )
         if (showAppearance) {
             ReaderAppearanceSheet(
-                settings = effectiveSettings,
+                settings = readerSettings,
+                profileName = profileState.effectiveProfile.name,
                 progressDisplay = progressDisplay,
-                onSettingsChange = {
-                    stateHolder.applySettings(it)
-                    onReaderSettingsChange(it)
-                },
-                sasayakiSettings = sasayakiSettings,
+                onSettingsChange = onReaderSettingsChange,
+                sasayakiSettings = sasayakiSettingsState,
+                onRetrySasayakiSettings = { sasayakiLoadAttempt++ },
                 onSasayakiSettingsChange = ::updateSasayakiSettings,
                 fontManager = fontManager,
                 onDismiss = stateHolder::dismissAppearance,
             )
         }
+        if (showDisplaySettings) {
+            DisplaySettingsSheet(onDismiss = stateHolder::dismissDisplaySettings)
+        }
         if (showGoTo) {
             ReaderGoToSheet(
                 book = book,
+                pageIndex = pageIndex,
                 currentPosition = readerPosition.displayedPosition,
                 progressDisplay = progressDisplay,
                 highlights = highlights.orEmpty(),
@@ -2052,8 +2608,21 @@ fun ReaderWebView(
                 },
                 onSearchResultJump = { result ->
                     closeLookupPopupsAndSelection()
-                    val target = ReaderHighlights.positionForCharacter(book.bookInfo, result.character)
-                    jumpToPositionWithHistory(target)
+                    clearSearchHighlight()
+                    cancelReaderAutoPage()
+                    val chapter = book.chapters[result.chapterIndex]
+                    val chapterInfo = book.bookInfo.chapterInfo[chapter.href]
+                    val offset = (result.character - (chapterInfo?.currentTotal ?: 0)).coerceAtLeast(0)
+                    val count = chapterInfo?.chapterCount ?: 0
+                    val target = ReaderChapterPosition(
+                        index = result.chapterIndex,
+                        progress = if (count > 0) (offset.toDouble() / count).coerceIn(0.0, 1.0) else 0.0,
+                    )
+                    val statistics = statisticsForSave()
+                    pageMeasurementScheduler.onForegroundActivity()
+                    val savedPosition = stateHolder.jumpToSearchResult(target, offset, result.matchLength)
+                    resetStatisticsBaseline()
+                    saveReaderPosition(savedPosition, statistics)
                     stateHolder.dismissGoTo()
                 },
                 onHighlightJump = { highlight ->
@@ -2070,31 +2639,79 @@ fun ReaderWebView(
                 onDismiss = stateHolder::dismissGoTo,
             )
         }
+        if (showTts && ttsAvailable) {
+            TtsSheet(ttsViewModel, ttsBookId, onStart = { ttsAtReadingPosition(true) }, onDismiss = { showTts = false })
+        }
+        ttsSelection?.takeIf { ttsEnabled }?.let { selection ->
+            val draft = remember(selection) {
+                TtsWord(java.util.UUID.randomUUID().toString(), selection.text.lineSequence().joinToString(""), "")
+            }
+            val chapter = selection.chapterIndex ?: readerPosition.displayedPosition.index
+            val previewSentence by produceState<TtsSentence?>(null, selection) {
+                try { value = ttsViewModel.sourceSentence(book, chapter, selection) }
+                catch (error: CancellationException) { throw error }
+                catch (_: Exception) {
+                    value = TtsSentence(chapter, selection.normalizedOffset ?: 0, 0, selection.sentence)
+                }
+            }
+            previewSentence?.let { sentence ->
+                TtsWordEditor(ttsViewModel, draft, ttsBookId, sentence, onDismiss = { ttsSelection = null })
+            }
+        }
+        ankiOperationError?.let { error ->
+            AlertDialog(onDismissRequest = { ankiOperationError = null },
+                title = { Text(stringResource(R.string.dialog_error_title)) },
+                text = { ErrorDetailsText(stringResource(R.string.anki_operation_failed).withErrorDetails(error)) },
+                confirmButton = { TextButton(onClick = { ankiOperationError = null }) { Text(stringResource(R.string.action_back)) } })
+        }
+        ttsChapterCuesError?.let { error ->
+            AlertDialog(onDismissRequest = { ttsChapterCuesError = null },
+                title = { Text(stringResource(R.string.dialog_error_title)) },
+                text = { ErrorDetailsText(stringResource(R.string.tts_failed).withErrorDetails(error)) },
+                confirmButton = { TextButton(onClick = { ttsChapterCuesError = null }) { Text(stringResource(R.string.action_back)) } })
+        }
+        AnkiOperationErrorDialog(ankiSynchronizationWarning, R.string.anki_sync_failed) { ankiSynchronizationWarning = null }
         if (showSasayaki && sasayakiPlayer != null && sasayakiAudioRepository != null) {
-            SasayakiSheet(
-                player = requireNotNull(sasayakiPlayer),
-                audioRepository = sasayakiAudioRepository,
-                settings = sasayakiSettings,
-                bookTitle = book.title,
-                bookCoverFile = sasayakiCoverFile,
-                audiobookInfo = sasayakiAudiobookInfo,
-                subtitleMatchData = sasayakiSheetMatchData,
-                matchDependencies = bookEntry?.let { entry ->
-                    SasayakiMatchDependencies(
-                        bookEntry = entry,
-                        bookRepository = bookRepository,
-                        epubBookParser = appContainer.epubBookParser,
-                    )
+            val confirmedSasayakiSettings = (sasayakiSettingsState as? SettingsLoadState.Loaded)?.value
+            if (confirmedSasayakiSettings == null) {
+                ReaderBottomPanel(sheetStyle = readerSheetStyle(), onDismiss = stateHolder::dismissSasayaki) {
+                    SettingsContent(sasayakiSettingsState, Modifier.fillMaxWidth().weight(1f), { sasayakiLoadAttempt++ }) {}
+                }
+            } else {
+                SasayakiSheet(
+                    player = requireNotNull(sasayakiPlayer),
+                    audioRepository = sasayakiAudioRepository,
+                    settings = confirmedSasayakiSettings,
+                    bookTitle = book.title,
+                    bookCoverFile = sasayakiCoverFile,
+                    audiobookInfo = sasayakiAudiobookInfo,
+                    subtitleMatchData = sasayakiSheetMatchData,
+                    matchDependencies = bookEntry?.let { entry ->
+                        SasayakiMatchDependencies(
+                            bookEntry = entry,
+                            bookRepository = bookRepository,
+                            epubBookParser = appContainer.epubBookParser,
+                            characterCount = book.bookInfo.characterCount,
+                        )
+                    },
+                    selectedTab = stateHolder.selectedSasayakiTab,
+                    onSelectedTabChange = stateHolder::selectSasayakiTab,
+                    onSubtitleMatchUpdated = onSasayakiMatchUpdated,
+                    onSettingsChange = ::updateSasayakiSettings,
+                    transcriptionState = sasayakiTranscriptionState,
+                    transcriptionViewModel = sasayakiTranscriptionViewModel,
+                    subtitleExportViewModel = sasayakiSubtitleExportViewModel,
+                    onDismiss = stateHolder::dismissSasayaki,
+                )
+            }
+        }
+        statisticsLoadFailure?.let { error ->
+            AlertDialog(
+                onDismissRequest = { statisticsLoadFailure = null },
+                text = { ErrorDetailsText(stringResource(R.string.statistics_operation_failed).withErrorDetails(error)) },
+                confirmButton = {
+                    TextButton(onClick = { statisticsLoadFailure = null }) { Text(stringResource(R.string.action_ok)) }
                 },
-                selectedTab = stateHolder.selectedSasayakiTab,
-                onSelectedTabChange = stateHolder::selectSasayakiTab,
-                onSubtitleMatchUpdated = { matchData ->
-                    sasayakiMatchData = matchData
-                    sasayakiSheetMatchData = matchData
-                    sasayakiPlayer?.updateMatchData(matchData)
-                },
-                onSettingsChange = ::updateSasayakiSettings,
-                onDismiss = stateHolder::dismissSasayaki,
             )
         }
         if (showStatistics && statisticsState != null) {
@@ -2139,13 +2756,13 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private fun SasayakiMatch.toCueRange(): SasayakiCueRange =
-    SasayakiCueRange(id = id, start = start, length = length)
+    SasayakiCueRange(id = id, start = start, length = length, chapterIndex = chapterIndex)
 
 internal fun readerSasayakiChapterLoadPosition(
-    saveStatistics: () -> List<ReadingStatistics>?,
+    saveStatistics: () -> ReadingSessions?,
     jumpToTarget: () -> ReaderChapterPosition,
     resetStatisticsBaseline: () -> Unit,
-    saveReaderPosition: (ReaderChapterPosition, List<ReadingStatistics>?) -> Unit,
+    saveReaderPosition: (ReaderChapterPosition, ReadingSessions?) -> Unit,
 ): ReaderChapterPosition {
     val statistics = saveStatistics()
     val savedPosition = jumpToTarget()
@@ -2176,27 +2793,38 @@ internal fun readerSasayakiCrossChapterInitialProgress(
         0.0
     }
 
-private data class PendingSasayakiCue(
+internal fun readerSasayakiCueAfterRendererTermination(
+    pendingCue: PendingSasayakiCue?,
+    pendingRestoreCue: PendingSasayakiCue?,
+    pendingTargetMediaCue: SasayakiMatch?,
+    lastCue: PendingSasayakiCue?,
+): PendingSasayakiCue? =
+    pendingCue ?: pendingRestoreCue ?: pendingTargetMediaCue?.let {
+        PendingSasayakiCue(it, reveal = true, source = SasayakiCueRevealSource.DirectJump)
+    } ?: lastCue?.copy(reveal = false)
+
+internal data class PendingSasayakiCue(
     val cue: SasayakiMatch,
     val reveal: Boolean,
     val source: SasayakiCueRevealSource,
 )
 
-private data class PendingSasayakiTargetMediaRestore(
-    val cue: SasayakiMatch,
-    val result: CompletableDeferred<SasayakiTargetMediaRestoreResult>,
+private data class PendingSasayakiMatchUpdate(
+    val data: SasayakiMatchData?,
 )
 
-private data class SasayakiTargetMediaRestoreResult(
-    val restoredCue: Boolean,
-    val firstStopWasShown: Boolean = false,
-    val firstStopProgress: Double? = null,
-    val remainingStops: List<ReaderSasayakiMediaStop> = emptyList(),
-)
+private data class InstalledTtsChapterCues(val version: Any, val documentToken: Any?) {
+    fun matches(version: Any, documentToken: Any?): Boolean =
+        this.version === version && this.documentToken == documentToken
+}
 
-private data class SasayakiCueRevealResult(
-    val progress: Double?,
-    val countStatistics: Boolean,
+private data class PendingReaderPlaybackTargetRestore(
+    val chapterIndex: Int,
+    val range: SasayakiCueRange,
+    val inspectMedia: Boolean,
+    val audiobookCue: SasayakiMatch?,
+    val canPresent: () -> Boolean,
+    val result: CompletableDeferred<ReaderPlaybackTargetRestoreResult>,
 )
 
 private fun SasayakiPlaybackData?.hasStoredAudioSource(): Boolean =

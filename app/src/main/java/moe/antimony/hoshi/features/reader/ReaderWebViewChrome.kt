@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
@@ -347,15 +350,10 @@ internal fun rememberCurrentStatusBarPadding(): Dp {
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 internal fun rememberStableStatusBarPadding(): Dp {
-    val currentTop = rememberCurrentStatusBarPadding()
-    var stableTop by remember { mutableStateOf(0.dp) }
-    LaunchedEffect(currentTop) {
-        if (currentTop > stableTop) {
-            stableTop = currentTop
-        }
-    }
-    return if (currentTop > 0.dp) currentTop else stableTop
+    val density = LocalDensity.current
+    return with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(this).toDp() }
 }
 
 @Composable
@@ -383,9 +381,11 @@ internal fun BoxScope.ReaderBottomChrome(
     menuExpanded: Boolean,
     onDismissMenu: () -> Unit,
     onGoTo: () -> Unit,
-    onAppearance: () -> Unit,
+    onDisplaySettings: () -> Unit,
+    onReadingSettings: () -> Unit,
     onStatistics: (() -> Unit)?,
     onSasayaki: (() -> Unit)?,
+    onTts: (() -> Unit)? = null,
     metrics: ReaderBottomChromeMetrics,
     modifier: Modifier = Modifier,
 ) {
@@ -412,9 +412,11 @@ internal fun BoxScope.ReaderBottomChrome(
             colors = colors,
             metrics = metrics,
             onGoTo = onGoTo,
-            onAppearance = onAppearance,
+            onDisplaySettings = onDisplaySettings,
+            onReadingSettings = onReadingSettings,
             onStatistics = onStatistics,
             onSasayaki = onSasayaki,
+            onTts = onTts,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = metrics.horizontalPaddingDp.dp, bottom = metrics.menuBottomOffsetDp.dp),
@@ -532,6 +534,7 @@ internal fun ReaderBottomSafeProgress(
     onSasayakiSkipBackward: () -> Unit,
     onSasayakiTogglePlayback: () -> Unit,
     onSasayakiSkipForward: () -> Unit,
+    onRestartSentence: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val progress = readerBottomSafeProgressText(
@@ -558,6 +561,15 @@ internal fun ReaderBottomSafeProgress(
                     .height(sasayakiPlaybackControls.rowHeightDp.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (sasayakiPlaybackControls.showRestartSentenceButton) {
+                    ReaderBottomSafePlaybackButton(
+                        controls = sasayakiPlaybackControls,
+                        colors = colors,
+                        icon = Icons.Rounded.Replay,
+                        contentDescription = stringResource(R.string.reader_restart_sentence),
+                        onClick = onRestartSentence,
+                    )
+                }
                 ReaderBottomSafePlaybackButton(
                     controls = sasayakiPlaybackControls,
                     colors = colors,
@@ -613,10 +625,7 @@ internal fun ReaderBottomSafeProgress(
                         .align(Alignment.CenterEnd)
                         .fillMaxWidth()
                         .padding(
-                            start = (
-                                sasayakiPlaybackControls.buttonWidthDp * 3 +
-                                    sasayakiPlaybackControls.horizontalPaddingDp
-                                ).dp,
+                            start = sasayakiPlaybackControls.widthDp.dp,
                             end = sasayakiPlaybackControls.horizontalPaddingDp.dp,
                         )
                 } else {
@@ -656,9 +665,11 @@ private fun ReaderMenuCard(
     colors: ReaderChromeColors,
     metrics: ReaderBottomChromeMetrics,
     onGoTo: () -> Unit,
-    onAppearance: () -> Unit,
+    onDisplaySettings: () -> Unit,
+    onReadingSettings: () -> Unit,
     onStatistics: (() -> Unit)?,
     onSasayaki: (() -> Unit)?,
+    onTts: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -689,6 +700,7 @@ private fun ReaderMenuCard(
             readerBottomMenuVisualOrder(
                 showStatistics = onStatistics != null,
                 showSasayaki = onSasayaki != null,
+                showTts = onTts != null,
             ).forEachIndexed { index, destination ->
                 if (index > 0) {
                     HorizontalDivider(
@@ -697,18 +709,32 @@ private fun ReaderMenuCard(
                     )
                 }
                 when (destination) {
-                    ReaderMenuDestination.Appearance -> ReaderMenuItem(
-                        text = stringResource(R.string.settings_appearance),
+                    ReaderMenuDestination.Display -> ReaderMenuItem(
+                        text = stringResource(R.string.settings_display),
                         icon = {
                             Icon(
-                                imageVector = readerBottomMenuIcon(ReaderMenuDestination.Appearance),
+                                imageVector = readerBottomMenuIcon(ReaderMenuDestination.Display),
                                 contentDescription = null,
                                 tint = Color(colors.menuContent),
                             )
                         },
                         colors = colors,
                         metrics = metrics,
-                        onClick = onAppearance,
+                        onClick = onDisplaySettings,
+                    )
+
+                    ReaderMenuDestination.ReadingSettings -> ReaderMenuItem(
+                        text = stringResource(R.string.settings_appearance),
+                        icon = {
+                            Icon(
+                                imageVector = readerBottomMenuIcon(ReaderMenuDestination.ReadingSettings),
+                                contentDescription = null,
+                                tint = Color(colors.menuContent),
+                            )
+                        },
+                        colors = colors,
+                        metrics = metrics,
+                        onClick = onReadingSettings,
                     )
 
                     ReaderMenuDestination.GoTo -> ReaderMenuItem(
@@ -739,6 +765,11 @@ private fun ReaderMenuCard(
                         onClick = onStatistics ?: return@forEachIndexed,
                     )
 
+                    ReaderMenuDestination.Tts -> ReaderMenuItem(
+                        text = stringResource(R.string.tts_title),
+                        icon = { Icon(readerBottomMenuIcon(ReaderMenuDestination.Tts), contentDescription = null, tint = Color(colors.menuContent)) },
+                        colors = colors, metrics = metrics, onClick = onTts ?: return@forEachIndexed,
+                    )
                     ReaderMenuDestination.Sasayaki -> ReaderMenuItem(
                         text = stringResource(R.string.sasayaki_title),
                         icon = {
@@ -760,9 +791,11 @@ private fun ReaderMenuCard(
 
 internal fun readerBottomMenuIcon(destination: ReaderMenuDestination): ImageVector =
     when (destination) {
-        ReaderMenuDestination.Appearance -> Icons.Rounded.Palette
+        ReaderMenuDestination.Display -> Icons.Rounded.Palette
+        ReaderMenuDestination.ReadingSettings -> Icons.Rounded.FormatSize
         ReaderMenuDestination.GoTo -> Icons.Rounded.TravelExplore
         ReaderMenuDestination.Statistics -> Icons.AutoMirrored.Rounded.ShowChart
+        ReaderMenuDestination.Tts -> Icons.Rounded.GraphicEq
         ReaderMenuDestination.Sasayaki -> Icons.Rounded.GraphicEq
     }
 

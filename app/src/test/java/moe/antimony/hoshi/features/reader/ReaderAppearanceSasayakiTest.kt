@@ -1,6 +1,5 @@
 package moe.antimony.hoshi.features.reader
 
-import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -24,20 +23,15 @@ class ReaderAppearanceSasayakiTest {
     }
 
     @Test
-    fun appearanceShowsStatisticsRowsWhenStatisticsAreEnabled() {
+    fun appearanceKeepsStatisticsDisplayPreferencesAvailable() {
         assertEquals(
             listOf(
                 ReaderAppearanceStatisticsRow.Toggle,
                 ReaderAppearanceStatisticsRow.ReadingSpeed,
                 ReaderAppearanceStatisticsRow.ReadingTime,
             ),
-            readerAppearanceStatisticsRows(ReaderSettings(enableStatistics = true)),
+            readerAppearanceStatisticsRows(),
         )
-    }
-
-    @Test
-    fun appearanceHidesStatisticsRowsWhenStatisticsAreDisabled() {
-        assertTrue(readerAppearanceStatisticsRows(ReaderSettings(enableStatistics = false)).isEmpty())
     }
 
     @Test
@@ -56,37 +50,17 @@ class ReaderAppearanceSasayakiTest {
         )
         assertTrue(
             readerAppearanceShowsAlwaysShowProgress(
-                ReaderSettings(showCharacters = false, showPercentage = false),
+                ReaderSettings(progressCount = ReaderProgressCount.Off, showPercentage = false),
             ),
         )
     }
 
     @Test
-    fun appearanceShowsSasayakiToggleWhenSasayakiIsEnabled() {
+    fun appearanceAlwaysOffersSharedPlaybackToggle() {
         assertEquals(
             listOf(R.string.reader_appearance_show_sasayaki_toggle),
-            readerAppearanceSasayakiRows(SasayakiSettings(enabled = true)),
+            readerAppearancePlaybackRows(),
         )
-    }
-
-    @Test
-    fun appearanceHidesSasayakiToggleWhenSasayakiIsDisabled() {
-        assertTrue(readerAppearanceSasayakiRows(SasayakiSettings(enabled = false)).isEmpty())
-    }
-
-    @Test
-    fun appearanceShowsCustomThemeControlsOnlyForCustomTheme() {
-        assertTrue(readerAppearanceShowsCustomInterfaceTheme(ReaderSettings(theme = ReaderTheme.Custom)))
-        assertTrue(!readerAppearanceShowsCustomInterfaceTheme(ReaderSettings(theme = ReaderTheme.Sepia)))
-        assertEquals(
-            listOf(
-                ReaderAppearanceCustomColorRow.Background,
-                ReaderAppearanceCustomColorRow.Text,
-                ReaderAppearanceCustomColorRow.Info,
-            ),
-            readerAppearanceCustomColorRows(ReaderSettings(theme = ReaderTheme.Custom)),
-        )
-        assertTrue(readerAppearanceCustomColorRows(ReaderSettings(theme = ReaderTheme.Light)).isEmpty())
     }
 
     @Test
@@ -112,7 +86,6 @@ class ReaderAppearanceSasayakiTest {
     @Test
     fun pageSwipeThresholdIsVisibleOnlyForPagedReaderModes() {
         assertTrue(readerAppearanceShowsPageSwipeThreshold(ReaderViewMode.Paginated))
-        assertTrue(readerAppearanceShowsPageSwipeThreshold(ReaderViewMode.VisualNovel))
         assertTrue(!readerAppearanceShowsPageSwipeThreshold(ReaderViewMode.Continuous))
     }
 

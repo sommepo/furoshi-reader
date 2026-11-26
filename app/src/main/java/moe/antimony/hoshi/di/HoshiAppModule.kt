@@ -18,6 +18,10 @@ import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.features.anki.AnkiSettingsRepository
 import moe.antimony.hoshi.features.anki.ankiSettingsRepository
 import moe.antimony.hoshi.features.audio.AudioSettingsRepository
+import moe.antimony.hoshi.features.audio.AudioRequestHandler
+import moe.antimony.hoshi.features.audio.LocalAudioRepository
+import moe.antimony.hoshi.features.audio.RemoteWordAudioRepository
+import moe.antimony.hoshi.features.audio.UrlConnectionAudioHttpClient
 import moe.antimony.hoshi.features.audio.audioSettingsRepository
 import moe.antimony.hoshi.features.audiobooks.StudyListDataStore
 import moe.antimony.hoshi.features.audiobooks.studyListDataStore
@@ -25,7 +29,10 @@ import moe.antimony.hoshi.features.bookshelf.BookshelfSettingsRepository
 import moe.antimony.hoshi.features.bookshelf.bookshelfSettingsRepository
 import moe.antimony.hoshi.features.dictionary.DictionarySettingsRepository
 import moe.antimony.hoshi.features.dictionary.dictionarySettingsRepository
+import moe.antimony.hoshi.features.display.AppDisplaySettingsRepository
+import moe.antimony.hoshi.features.display.appDisplaySettingsRepository
 import moe.antimony.hoshi.features.reader.ReaderSettingsRepository
+import moe.antimony.hoshi.features.reader.readerDisplaySettingsMigrationSource
 import moe.antimony.hoshi.features.reader.readerSettingsRepository
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettingsRepository
 import moe.antimony.hoshi.features.sasayaki.sasayakiSettingsRepository
@@ -50,6 +57,8 @@ import moe.antimony.hoshi.features.wallpaper.BookCoverWallpaperSettingsRepositor
 import moe.antimony.hoshi.features.wallpaper.DefaultBookCoverPublisher
 import moe.antimony.hoshi.features.wallpaper.IReaderBookCoverCapabilityProvider
 import moe.antimony.hoshi.features.wallpaper.bookCoverWallpaperSettingsRepository
+import moe.antimony.hoshi.features.dictionary.DictionaryLookupHistory
+import moe.antimony.hoshi.features.dictionary.dictionaryLookupHistoryRepository
 import moe.antimony.hoshi.profiles.ProfileRepository
 
 @Module
@@ -96,12 +105,35 @@ internal object HoshiAppModule {
 
     @Provides
     @Singleton
-    fun provideReaderSettingsRepository(
+    fun provideAppDisplaySettingsRepository(
         @ApplicationContext context: Context,
         profileRepository: ProfileRepository,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    ): AppDisplaySettingsRepository = context.appDisplaySettingsRepository(
+        migrationSource = context.readerDisplaySettingsMigrationSource(profileRepository, ioDispatcher),
+    )
+
+    @Provides
+    @Singleton
+    fun provideReaderSettingsRepository(
+        @ApplicationContext context: Context,
+        profileRepository: ProfileRepository,
+        appDisplaySettingsRepository: AppDisplaySettingsRepository,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ): ReaderSettingsRepository =
-        context.readerSettingsRepository(profileRepository, ioDispatcher)
+        context.readerSettingsRepository(
+            profileRepository = profileRepository,
+            displaySettings = appDisplaySettingsRepository.settings,
+            ioDispatcher = ioDispatcher,
+        )
+
+    @Provides
+    @Singleton
+    fun provideDictionaryLookupHistory(
+        @ApplicationContext context: Context,
+        @ApplicationScope applicationScope: CoroutineScope,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    ): DictionaryLookupHistory = context.dictionaryLookupHistoryRepository(applicationScope, ioDispatcher)
 
     @Provides
     @Singleton
@@ -111,6 +143,20 @@ internal object HoshiAppModule {
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ): DictionarySettingsRepository =
         context.dictionarySettingsRepository(profileRepository, ioDispatcher)
+
+    @Provides
+    @Singleton
+    fun provideRemoteWordAudioRepository(
+        client: UrlConnectionAudioHttpClient,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    ): RemoteWordAudioRepository = RemoteWordAudioRepository(client, ioDispatcher)
+
+    @Provides
+    @Singleton
+    fun provideAudioRequestHandler(
+        local: LocalAudioRepository,
+        remote: RemoteWordAudioRepository,
+    ): AudioRequestHandler = AudioRequestHandler(local, remote)
 
     @Provides
     @Singleton
@@ -136,8 +182,9 @@ internal object HoshiAppModule {
     fun provideSyncSettingsRepository(
         @ApplicationContext context: Context,
         drive: DriveSyncDataSource,
+        ttu: moe.antimony.hoshi.features.sync.DeviceCodeDriveAuthorizer,
     ): SyncSettingsRepository =
-        context.syncSettingsRepository(drive)
+        context.syncSettingsRepository(drive) { ttu.status() == moe.antimony.hoshi.features.sync.DriveAuthStatus.Connected }
 
     @Provides
     @Singleton

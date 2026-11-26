@@ -11,7 +11,8 @@ fun sasayakiBindsAudioToVisibleVnScreen(
     pauseAtScreenEnd: Boolean,
     viewMode: ReaderViewMode,
     hasPlayer: Boolean,
-): Boolean = pauseAtScreenEnd && viewMode == ReaderViewMode.VisualNovel && hasPlayer
+    paragraphMode: Boolean = true,
+): Boolean = pauseAtScreenEnd && viewMode == ReaderViewMode.Paginated && paragraphMode && hasPlayer
 
 fun sasayakiVnBlankTapResult(
     pauseAtScreenEnd: Boolean,
@@ -19,9 +20,10 @@ fun sasayakiVnBlankTapResult(
     hasPlayer: Boolean,
     waitingForContinue: Boolean,
     lookupVisible: Boolean,
+    paragraphMode: Boolean = true,
 ): SasayakiVnBlankTapResult {
     if (lookupVisible) return SasayakiVnBlankTapResult.DismissLookup
-    if (!sasayakiBindsAudioToVisibleVnScreen(pauseAtScreenEnd, viewMode, hasPlayer)) {
+    if (!sasayakiBindsAudioToVisibleVnScreen(pauseAtScreenEnd, viewMode, hasPlayer, paragraphMode)) {
         return SasayakiVnBlankTapResult.Ignored
     }
     return if (waitingForContinue) {

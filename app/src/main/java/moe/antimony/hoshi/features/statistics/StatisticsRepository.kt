@@ -4,94 +4,82 @@ import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.di.IoDispatcher
-import moe.antimony.hoshi.epub.BookEntry
-import moe.antimony.hoshi.epub.BookRepository
-import moe.antimony.hoshi.epub.BookSortOption
-import moe.antimony.hoshi.epub.ReadingStatistics
-import moe.antimony.hoshi.epub.deduplicateReadingStatistics
+import moe.antimony.hoshi.epub.BookStatisticsStore
+import moe.antimony.hoshi.epub.ReadingSession
+import moe.antimony.hoshi.epub.ReadingSessions
+import moe.antimony.hoshi.epub.StatisticsArchiveSummary
 
 internal interface StatisticsRepository {
     suspend fun loadSnapshot(): StatisticsSnapshot
+    suspend fun loadBookStatistics(folder: String): StatisticsBookRecords?
+    suspend fun editSession(folder: String, id: String, characters: Int?, readingTime: Double?)
+    suspend fun deleteSessions(folder: String, ids: Collection<String>)
+    suspend fun loadArchiveSummary(): StatisticsArchiveSummary
+    suspend fun clearArchive()
 }
+
+internal data class StatisticsBookRecords(
+    val folder: String,
+    val title: String,
+    val isArchived: Boolean,
+    val sessions: ReadingSessions,
+)
 
 internal data class StatisticsSnapshot(
     val days: List<StatisticsDayAggregate>,
     val availableYears: List<Int>,
     val skippedCorruptBookIds: Set<String> = emptySet(),
+    val readErrors: Map<String, Throwable> = emptyMap(),
 )
 
 @Singleton
 internal class AndroidStatisticsRepository @Inject constructor(
-    private val bookRepository: BookRepository,
-    @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val statisticsStore: BookStatisticsStore,
+    @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : StatisticsRepository {
-    private val json = Json {
-        ignoreUnknownKeys = true
-    }
-
     override suspend fun loadSnapshot(): StatisticsSnapshot = withContext(ioDispatcher) {
-        val skippedCorruptBookIds = linkedSetOf<String>()
+        val stored = statisticsStore.loadSnapshot()
         val contributionsByDate = linkedMapOf<LocalDate, MutableList<StatisticsBookContribution>>()
-        bookRepository.loadBookEntries(BookSortOption.Recent).forEach { entry ->
-            val statisticsFile = entry.root.resolve(StatisticsFileName)
-            if (!statisticsFile.isFile) {
-                return@forEach
-            }
-            val statistics = runCatching {
-                json.decodeFromString(
-                    ListSerializer(ReadingStatistics.serializer()),
-                    statisticsFile.readText(),
-                ).deduplicateReadingStatistics()
-            }.getOrElse {
-                skippedCorruptBookIds += entry.metadata.id
-                return@forEach
-            }
-            val coverPath = bookRepository.coverFile(entry)?.absolutePath
-            statistics.forEach { statistic ->
-                val date = statistic.dateKey.toLocalDateOrNull() ?: return@forEach
-                if (statistic.charactersRead <= 0 && statistic.readingTime <= 0.0) {
-                    return@forEach
-                }
+        val readErrors = stored.readErrors.toMutableMap()
+        stored.books.forEach { book ->
+            book.days.forEach { day ->
+                val date = day.date
+                val statistic = day.total
                 contributionsByDate.getOrPut(date) { mutableListOf() } += StatisticsBookContribution(
-                    bookId = entry.metadata.id,
-                    title = entry.statisticsTitle(statistic),
-                    coverPath = coverPath,
+                    bookId = book.metadata.id,
+                    title = book.metadata.displayTitle.ifBlank { book.folder },
+                    coverPath = book.coverPath,
                     characters = statistic.charactersRead,
                     readingSeconds = statistic.readingTime,
+                    folder = book.folder,
+                    isArchived = book.isArchived,
                 )
             }
         }
-        val days = contributionsByDate
-            .toSortedMap()
-            .map { (date, contributions) ->
-                StatisticsDayAggregate(
-                    date = date,
-                    totalCharacters = contributions.sumOf { it.characters },
-                    readingSeconds = contributions.sumOf { it.readingSeconds },
-                    activeBookCount = contributions.count { it.characters > 0 || it.readingSeconds > 0.0 },
-                    bookContributions = contributions.sortedBy { it.title.lowercase() },
-                )
-            }
-        StatisticsSnapshot(
-            days = days,
-            availableYears = days.map { it.date.year }.distinct().sortedDescending(),
-            skippedCorruptBookIds = skippedCorruptBookIds,
-        )
+        val days = contributionsByDate.toSortedMap().map { (date, contributions) ->
+            StatisticsDayAggregate(
+                date = date,
+                totalCharacters = contributions.sumOf { it.characters },
+                readingSeconds = contributions.sumOf { it.readingSeconds },
+                activeBookCount = contributions.size,
+                bookContributions = contributions.sortedBy { it.title.lowercase() },
+            )
+        }
+        StatisticsSnapshot(days, days.map { it.date.year }.distinct().sortedDescending(), stored.corruptBookIds + readErrors.keys, readErrors)
     }
 
-    private fun BookEntry.statisticsTitle(statistic: ReadingStatistics): String =
-        displayTitle.ifBlank {
-            statistic.title.ifBlank { root.name }
+    override suspend fun loadBookStatistics(folder: String): StatisticsBookRecords? =
+        statisticsStore.loadBook(folder)?.let { book ->
+            StatisticsBookRecords(book.folder, book.metadata.displayTitle.ifBlank { book.folder }, book.isArchived, book.sessions)
         }
+
+    override suspend fun editSession(folder: String, id: String, characters: Int?, readingTime: Double?) =
+        statisticsStore.edit(id, folder, characters, readingTime)
+
+    override suspend fun deleteSessions(folder: String, ids: Collection<String>) = statisticsStore.delete(ids, folder)
+    override suspend fun loadArchiveSummary(): StatisticsArchiveSummary = statisticsStore.loadArchiveSummary()
+    override suspend fun clearArchive() = statisticsStore.clearArchive()
 }
-
-private fun String.toLocalDateOrNull(): LocalDate? =
-    takeIf { it.isNotBlank() }?.let { raw ->
-        runCatching { LocalDate.parse(raw) }.getOrNull()
-    }
-
-private const val StatisticsFileName = "statistics.json"

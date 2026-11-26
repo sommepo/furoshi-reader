@@ -8,6 +8,23 @@ import org.junit.Test
 
 class ReaderLookupPopupBridgeMessageTest {
     @Test
+    fun parsesRestoredSourceOffsetsIncludingZeroAndNullButRejectsInvalidOffsets() {
+        listOf(0, 4, null).forEach { offset ->
+            assertEquals(
+                ReaderLookupPopupBridgeMessage.SourceHistoryRestored("root", null, offset),
+                ReaderLookupPopupBridgeMessage.fromJson(
+                    """{"name":"sourceHistoryRestored","popupId":"root","body":{"sentenceOffset":$offset}}""",
+                ),
+            )
+        }
+        listOf("-1", "1.5", "\"bad\"").forEach { offset ->
+            assertNull(ReaderLookupPopupBridgeMessage.fromJson(
+                """{"name":"sourceHistoryRestored","popupId":"root","body":{"sentenceOffset":$offset}}""",
+            ))
+        }
+    }
+
+    @Test
     fun parsesReaderPopupBridgeMessages() {
         assertEquals(
             ReaderLookupPopupBridgeMessage.OpenLink(
@@ -91,6 +108,25 @@ class ReaderLookupPopupBridgeMessageTest {
             ),
             ReaderLookupPopupBridgeMessage.fromJson(
                 """{"name":"lookupRedirect","id":"43","popupId":"child","body":"犬"}""",
+            ),
+        )
+        assertEquals(
+            ReaderLookupPopupBridgeMessage.KanjiRedirect(
+                popupId = "child",
+                messageId = "kanji-1",
+                kanji = "星",
+            ),
+            ReaderLookupPopupBridgeMessage.fromJson(
+                """{"name":"kanjiRedirect","id":"kanji-1","popupId":"child","body":"星"}""",
+            ),
+        )
+        assertEquals(
+            ReaderLookupPopupBridgeMessage.KanjiRedirectCommitted(
+                popupId = "child",
+                messageId = null,
+            ),
+            ReaderLookupPopupBridgeMessage.fromJson(
+                """{"name":"kanjiRedirectCommitted","popupId":"child"}""",
             ),
         )
         assertEquals(

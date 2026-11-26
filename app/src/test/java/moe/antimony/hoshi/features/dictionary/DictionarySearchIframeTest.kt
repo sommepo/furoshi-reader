@@ -59,6 +59,8 @@ class DictionarySearchIframeTest {
 
         val payloads = dictionarySearchIframePayloads(
             rootResults = listOf(lookupResult("猫")),
+            sourceText = "猫と犬",
+            sourceSentenceOffset = 2,
             childPopups = listOf(child),
             childHistories = mapOf("child" to ReaderPopupHistoryCounts(backCount = 1, forwardCount = 2)),
             viewport = ReaderLookupPopupViewport(width = 390.0, height = 700.0),
@@ -69,6 +71,10 @@ class DictionarySearchIframeTest {
         )
 
         assertEquals(listOf(DictionarySearchRootPopupId, "child"), payloads.map { it.id })
+        assertEquals("猫と犬", payloads[0].sourceText)
+        assertEquals(2, payloads[0].sourceSentenceOffset)
+        assertEquals(null, payloads[1].sourceSentenceOffset)
+        assertEquals(null, payloads[1].sourceText)
         assertEquals(1, payloads[1].backCount)
         assertEquals(2, payloads[1].forwardCount)
     }
@@ -89,6 +95,15 @@ class DictionarySearchIframeTest {
 
         assertEquals(2, payloads.single().backCount)
         assertEquals(1, payloads.single().forwardCount)
+    }
+
+    @Test
+    fun identicalResultsWithDifferentSourceTextReplaceIframeContent() {
+        val results = listOf(lookupResult("猫"))
+        assertNotEquals(
+            dictionarySearchResultsContentKey(results, "猫がいる"),
+            dictionarySearchResultsContentKey(results, "猫がいた"),
+        )
     }
 
     @Test
@@ -114,6 +129,27 @@ class DictionarySearchIframeTest {
         )
 
         assertNotEquals(firstPayload.contentKey, secondPayload.contentKey)
+    }
+
+    @Test
+    fun unmatchedSentenceStillProducesSourceOnlyFrameAndDistinctContentIdentity() {
+        val sentence = "──今、猫がいる。\n次の行。"
+        val payload = dictionarySearchIframePayloads(
+            rootResults = emptyList(), childPopups = emptyList(), childHistories = emptyMap(),
+            viewport = ReaderLookupPopupViewport(390.0, 700.0), searchBarBottomDp = 86.0,
+            darkMode = false, eInkMode = false, iframeUrl = "https://appassets.androidplatform.net/popup/iframe.html",
+            sourceText = sentence,
+        ).single()
+        assertEquals(sentence, payload.sourceText)
+        assertEquals(0, payload.entriesCount)
+        assertEquals(null, payload.initialEntryJson)
+        assertNotEquals(null, payload.contentKey)
+        assertNotEquals(payload.contentKey, dictionarySearchResultsContentKey(emptyList(), "──別の文章。"))
+        assertEquals(emptyList<Any>(), dictionarySearchIframePayloads(
+            rootResults = emptyList(), childPopups = emptyList(), childHistories = emptyMap(),
+            viewport = ReaderLookupPopupViewport(390.0, 700.0), searchBarBottomDp = 86.0,
+            darkMode = false, eInkMode = false, iframeUrl = "https://appassets.androidplatform.net/popup/iframe.html",
+        ))
     }
 
     private fun lookupResult(matched: String): LookupResult = LookupResult(

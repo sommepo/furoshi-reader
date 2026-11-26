@@ -1,16 +1,78 @@
 package moe.antimony.hoshi.features.reader
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.epub.BookInfo
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubChapter
 import moe.antimony.hoshi.epub.ReaderHighlight
+import moe.antimony.hoshi.epub.HighlightColor
 
 internal object ReaderHighlights {
     private val json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
+    }
+
+    fun applyEdit(
+        highlights: List<ReaderHighlight>,
+        result: ReaderHighlightResult,
+        color: HighlightColor,
+    ): List<ReaderHighlight> = when (result) {
+        is ReaderHighlightResult.Recolored -> highlights.map {
+            if (it.id == result.id) it.copy(color = color) else it
+        }
+        is ReaderHighlightResult.Removed -> highlights.filterNot { it.id == result.id }
+        is ReaderHighlightCreationResult, is ReaderHighlightResult.Batch -> highlights
+    }
+
+    fun applySelection(
+        highlights: List<ReaderHighlight>,
+        result: ReaderHighlightResult,
+        color: HighlightColor,
+        id: String,
+        book: EpubBook,
+        fallbackChapter: Int,
+        createdAt: Double,
+    ): List<ReaderHighlight> {
+        var edited = highlights
+        val changes = if (result is ReaderHighlightResult.Batch) result.changes else listOf(result)
+        for (change in changes) {
+            if (change is ReaderHighlightCreationResult) {
+                val chapter = book.chapters.getOrNull(change.chapterIndex ?: fallbackChapter) ?: return highlights
+                val info = book.bookInfo.chapterInfo[chapter.href] ?: return highlights
+                edited = edited + ReaderHighlight(
+                    id = change.id ?: id,
+                    // A trailing punctuation or space can start after the last counted character.
+                    // Raw offset selects the text; the navigation character identifies its source chapter.
+                    character = info.currentTotal + change.start.coerceAtMost((info.chapterCount - 1).coerceAtLeast(0)),
+                    offset = change.offset,
+                    text = change.text,
+                    textFurigana = change.textFurigana,
+                    color = color,
+                    createdAt = createdAt,
+                )
+            } else {
+                edited = applyEdit(edited, change, color)
+            }
+        }
+        return edited
+    }
+
+    fun bookHighlightsJson(highlights: List<ReaderHighlight>, book: EpubBook): String? {
+        if (highlights.isEmpty()) return null
+        val sorted = highlights.sortedBy { it.character }
+        val grouped = mutableMapOf<Int, List<ReaderHighlight>>()
+        var cursor = 0
+        for ((index, chapter) in book.chapters.withIndex()) {
+            val range = chapterRange(book.bookInfo, chapter) ?: continue
+            while (cursor < sorted.size && sorted[cursor].character < range.start) cursor++
+            val first = cursor
+            while (cursor < sorted.size && sorted[cursor].character < range.end) cursor++
+            if (cursor > first) grouped[index] = sorted.subList(first, cursor)
+        }
+        return json.encodeToString(grouped)
     }
 
     fun chapterHighlightsJson(
@@ -102,18 +164,55 @@ internal data class ReaderHighlightSection(
 )
 
 @Serializable
+@SerialName("created")
 internal data class ReaderHighlightCreationResult(
     val start: Int,
     val offset: Int,
     val text: String,
-) {
-    companion object {
-        private val json = Json { ignoreUnknownKeys = true }
+    val textFurigana: String? = null,
+    val id: String? = null,
+    val chapterIndex: Int? = null,
+) : ReaderHighlightResult
 
-        fun fromWebViewResult(result: String?): ReaderHighlightCreationResult? {
-            val trimmed = result?.trim().orEmpty()
-            if (trimmed.isBlank() || trimmed == "null" || trimmed == "undefined") return null
-            return runCatching { json.decodeFromString<ReaderHighlightCreationResult>(trimmed) }.getOrNull()
+@Serializable
+internal sealed interface ReaderHighlightResult {
+    @Serializable
+    @SerialName("batch")
+    data class Batch(val changes: List<ReaderHighlightResult>) : ReaderHighlightResult
+
+    @Serializable
+    @SerialName("recolored")
+    data class Recolored(val id: String) : ReaderHighlightResult
+
+    @Serializable
+    @SerialName("removed")
+    data class Removed(val id: String) : ReaderHighlightResult
+
+    companion object {
+        private val json = Json {
+            ignoreUnknownKeys = true
+            classDiscriminator = "action"
         }
+
+        private val ReaderHighlightCreationResult.isValid: Boolean
+            get() = start >= 0 && offset >= 0 && text.isNotEmpty() && (chapterIndex == null || chapterIndex >= 0)
+
+        fun fromWebViewResult(result: String?): ReaderHighlightResult? = runCatching {
+            json.decodeFromString<ReaderHighlightResult>(result ?: return null).takeIf {
+                when (it) {
+                    is Batch -> it.changes.isNotEmpty() && it.changes.all { change ->
+                        when (change) {
+                            is ReaderHighlightCreationResult -> change.isValid && change.chapterIndex != null && !change.id.isNullOrBlank()
+                            is Removed -> change.id.isNotBlank()
+                            is Recolored -> change.id.isNotBlank()
+                            is Batch -> false
+                        }
+                    }
+                    is ReaderHighlightCreationResult -> it.isValid
+                    is Recolored -> it.id.isNotBlank()
+                    is Removed -> it.id.isNotBlank()
+                }
+            }
+        }.getOrNull()
     }
 }

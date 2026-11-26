@@ -35,6 +35,7 @@ internal fun ReaderHighlightRow(
     createdAtText: String,
     onJump: () -> Unit,
     onDelete: () -> Unit,
+    positionText: String = highlight.character.toString(),
 ) {
     Row(
         modifier = Modifier
@@ -55,14 +56,14 @@ internal fun ReaderHighlightRow(
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
-                text = highlight.text.trim(),
+                text = (highlight.textFurigana ?: highlight.text).trim(),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 5,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "$createdAtText (${highlight.character})",
+                text = "$createdAtText ($positionText)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

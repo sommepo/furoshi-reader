@@ -1,5 +1,8 @@
 package moe.antimony.hoshi.features.bookshelf
 
+import moe.antimony.hoshi.features.sync.syncKey
+import moe.antimony.hoshi.ui.theme.hoshiSurfaces
+import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,7 +40,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
@@ -52,6 +58,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Keyboard
@@ -64,11 +71,12 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
+import moe.antimony.hoshi.ui.HoshiButton as Button
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
+import moe.antimony.hoshi.ui.HoshiDropdownMenu as DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -82,6 +90,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -107,19 +118,21 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.LocalHoshiUiDependencies
@@ -128,11 +141,13 @@ import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
+import moe.antimony.hoshi.epub.BookReadingState
 import moe.antimony.hoshi.epub.BookSortOption
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.sync.DriveAuthStatus
 import moe.antimony.hoshi.features.sync.SyncDirection
 import moe.antimony.hoshi.features.sync.SyncMode
+import moe.antimony.hoshi.features.sync.SyncProvider
 import moe.antimony.hoshi.features.sync.SyncSettings
 import moe.antimony.hoshi.importing.DirectoryImportContent
 import moe.antimony.hoshi.importing.ImportFileType
@@ -142,13 +157,13 @@ import moe.antimony.hoshi.importing.planBookImportBundles
 import moe.antimony.hoshi.profiles.ProfileState
 import moe.antimony.hoshi.importing.importDisplayName
 import moe.antimony.hoshi.ui.HoshiBlockingProgressOverlay
+import moe.antimony.hoshi.ui.ErrorDetailsText
 import moe.antimony.hoshi.ui.UiText
 import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.hoshiOutlinedTextFieldColors
 import moe.antimony.hoshi.ui.hoshiSingleLineTextFieldLineLimits
 import moe.antimony.hoshi.ui.rememberSyncedTextFieldState
 import moe.antimony.hoshi.ui.replaceTextAndSelectStart
-import moe.antimony.hoshi.ui.theme.LocalHoshiDarkTheme
 import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -156,7 +171,7 @@ import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 fun BookshelfView(
     pendingImportUri: Uri? = null,
     onPendingImportConsumed: () -> Unit = {},
-    onOpenReader: (String) -> Unit,
+    onOpenReader: (String, Boolean) -> Unit,
     refreshKey: Int = 0,
     layoutSpec: MainShellLayoutSpec,
     modifier: Modifier = Modifier,
@@ -183,6 +198,7 @@ fun BookshelfView(
     var remoteDeleteCandidate by remember { mutableStateOf<RemoteBookEntry?>(null) }
     var exportCandidate by remember { mutableStateOf<BookEntry?>(null) }
     var markReadCandidate by remember { mutableStateOf<BookEntry?>(null) }
+    var markUnreadCandidate by remember { mutableStateOf<BookEntry?>(null) }
     var renameCandidate by remember { mutableStateOf<BookEntry?>(null) }
     val folderScanner = remember(context) { SafImportDirectoryScanner(context.contentResolver) }
     val renameTextState = rememberTextFieldState()
@@ -258,12 +274,12 @@ fun BookshelfView(
     }
 
     LaunchedEffect(refreshKey) {
-        booksViewModel.reloadBookEntries()
+        booksViewModel.onBookshelfVisible()
     }
 
-    LaunchedEffect(syncSettings.enabled, refreshKey) {
+    LaunchedEffect(syncSettings.enabled, syncSettings.provider, refreshKey) {
         driveAuthStatus = if (syncSettings.enabled) {
-            appContainer.deviceCodeDriveAuthorizer.status()
+            appContainer.googleDriveAuth.status()
         } else {
             null
         }
@@ -281,7 +297,7 @@ fun BookshelfView(
 
     LaunchedEffect(uiState.openReaderBookId) {
         val bookId = uiState.openReaderBookId ?: return@LaunchedEffect
-        onOpenReader(bookId)
+        onOpenReader(bookId, uiState.openReaderSkipSync)
         booksViewModel.consumeOpenReaderEvent()
     }
 
@@ -312,11 +328,14 @@ fun BookshelfView(
         remoteBookEntries = uiState.remoteBookEntries,
         sections = uiState.sections,
         bookProgressById = uiState.bookProgressById,
+        bookReadingStateById = uiState.bookReadingStateById,
         remoteProgressById = uiState.remoteProgressById,
         remoteImportProgressById = uiState.remoteImportProgressById,
         remoteBusyBookIds = uiState.remoteBusyBookIds,
         coverSourcesById = uiState.coverSourcesById,
         remoteCoverSourcesById = uiState.remoteCoverSourcesById,
+        coverMode = uiState.coverMode,
+        hideCollapsedShelfThumbnails = uiState.hideCollapsedShelfThumbnails,
         sortOption = uiState.sortOption,
         hasLoadedBooks = uiState.hasLoadedBooks,
         isLoading = uiState.isLoading,
@@ -363,6 +382,7 @@ fun BookshelfView(
             epubExporter.launch("${entry.displayTitle.sanitizeExportFileName()}.epub")
         },
         onMarkReadCandidate = { markReadCandidate = it },
+        onMarkUnreadCandidate = { markUnreadCandidate = it },
         onRenameCandidate = {
             renameCandidate = it
             renameTextState.replaceTextAndSelectStart(it.displayTitle)
@@ -385,6 +405,7 @@ fun BookshelfView(
                 syncAudioBook = sasayakiSettings.enabled && sasayakiSettings.syncEnabled,
             )
         },
+        onDownloadBook = { booksViewModel.downloadBooks(listOf(it)) },
     )
         SnackbarHost(
             hostState = snackbarHostState,
@@ -410,7 +431,7 @@ fun BookshelfView(
         AlertDialog(
             onDismissRequest = booksViewModel::consumeErrorMessage,
             title = { Text(stringResource(R.string.dialog_error_title)) },
-            text = { Text(message.asString()) },
+            text = { ErrorDetailsText(message.asString()) },
             confirmButton = {
                 TextButton(onClick = booksViewModel::consumeErrorMessage) {
                     Text(stringResource(R.string.action_ok))
@@ -424,18 +445,31 @@ fun BookshelfView(
             onDismissRequest = { deleteCandidate = null },
             title = { Text(stringResource(R.string.bookshelf_delete_book_title_format, candidate.displayTitle)) },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        booksViewModel.deleteBook(candidate)
-                        deleteCandidate = null
-                    },
-                ) {
-                    Text(stringResource(R.string.action_delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteCandidate = null }) {
-                    Text(stringResource(R.string.action_cancel))
+                Column(Modifier.fillMaxWidth()) {
+                    if (syncSettings.enabled && syncSettings.provider == SyncProvider.Gdrive && candidate.metadata.id in uiState.canDeleteLocalBookIds) {
+                        TextButton(
+                            onClick = {
+                                booksViewModel.deleteLocalBook(candidate)
+                                deleteCandidate = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.sync_delete_local))
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            booksViewModel.deleteBook(candidate)
+                            deleteCandidate = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Text(stringResource(if (syncSettings.enabled && syncSettings.provider == SyncProvider.Gdrive) R.string.sync_delete_everywhere else R.string.action_delete))
+                    }
+                    TextButton(onClick = { deleteCandidate = null }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
                 }
             },
         )
@@ -483,6 +517,17 @@ fun BookshelfView(
                     Text(stringResource(R.string.action_cancel))
                 }
             },
+        )
+    }
+
+    markUnreadCandidate?.let { candidate ->
+        MarkUnreadConfirmationDialog(
+            entry = candidate,
+            onConfirm = {
+                booksViewModel.markUnread(candidate)
+                markUnreadCandidate = null
+            },
+            onDismiss = { markUnreadCandidate = null },
         )
     }
 
@@ -556,7 +601,11 @@ fun BookshelfView(
         ShelfManagementDialog(
             shelves = uiState.shelves,
             showReading = uiState.showReading,
+            coverMode = uiState.coverMode,
+            hideCollapsedShelfThumbnails = uiState.hideCollapsedShelfThumbnails,
             onShowReadingChange = booksViewModel::changeShowReading,
+            onCoverModeChange = booksViewModel::changeCoverMode,
+            onHideCollapsedShelfThumbnailsChange = booksViewModel::changeHideCollapsedShelfThumbnails,
             onCreateShelf = booksViewModel::createShelf,
             onDeleteShelf = booksViewModel::deleteShelf,
             onRenameShelf = booksViewModel::renameShelf,
@@ -599,7 +648,7 @@ internal fun HoshiMainShell(
         if (layoutSpec.navigationLayout == MainShellNavigationLayout.BottomBar) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = hoshiSurfaces.page,
                 contentColor = MaterialTheme.colorScheme.onBackground,
                 contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
                 bottomBar = {
@@ -618,18 +667,17 @@ internal fun HoshiMainShell(
                             .padding(innerPadding),
                         layoutSpec,
                     )
-                    HorizontalDivider(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = innerPadding.calculateBottomPadding()),
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
                 }
             }
         } else {
             NavigationSuiteScaffold(
                 modifier = Modifier.fillMaxSize(),
                 layoutType = layoutSpec.toNavigationSuiteType(),
+                navigationSuiteColors = androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults.colors(
+                    navigationBarContainerColor = hoshiSurfaces.navigation,
+                    navigationRailContainerColor = hoshiSurfaces.navigation,
+                    navigationDrawerContainerColor = hoshiSurfaces.navigation,
+                ),
                 navigationSuiteItems = {
                     visibleTabs.forEach { tab ->
                         item(
@@ -640,7 +688,7 @@ internal fun HoshiMainShell(
                         )
                     }
                 },
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = hoshiSurfaces.page,
                 contentColor = MaterialTheme.colorScheme.onBackground,
             ) {
                 content(
@@ -662,7 +710,7 @@ private fun HoshiCompactBottomNavigation(
     visibleTabs: List<MainTab>,
     layoutSpec: MainShellLayoutSpec,
 ) {
-    val containerColor = MaterialTheme.colorScheme.background
+    val containerColor = hoshiSurfaces.navigation
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -772,7 +820,7 @@ internal fun shouldEnableBookshelfPullRefresh(
     isSelecting: Boolean,
     fileTaskBlocked: Boolean,
 ): Boolean =
-    shouldLoadRemoteBooks(syncSettings, authStatus ?: DriveAuthStatus.NotConnected) &&
+    syncSettings.enabled && authStatus?.isLinked == true &&
         hasLoadedBooks &&
         !isSelecting &&
         !fileTaskBlocked
@@ -783,6 +831,8 @@ private fun LazyGridScope.googleDriveSection(
     remoteImportProgressById: Map<String, Double>,
     remoteBusyBookIds: Set<String>,
     remoteCoverSourcesById: Map<String, BookCoverSource>,
+    coverMode: BookshelfCoverMode,
+    hideCollapsedShelfThumbnails: Boolean,
     layoutSpec: MainShellLayoutSpec,
     contentWidthDp: Int,
     fileTaskBlocked: Boolean,
@@ -826,6 +876,7 @@ private fun LazyGridScope.googleDriveSection(
                     progress = remoteProgressById[entry.id] ?: 0.0,
                     downloadProgress = remoteImportProgressById[entry.id],
                     coverSource = remoteCoverSourcesById[entry.id],
+                    coverMode = coverMode,
                     layoutSpec = layoutSpec,
                     enabled = presentation.allowsHitTesting && !fileTaskBlocked && entry.id !in remoteBusyBookIds,
                     onImport = { onImportRemoteBook(entry) },
@@ -840,7 +891,7 @@ private fun LazyGridScope.googleDriveSection(
                 )
             }
         }
-    } else {
+    } else if (!hideCollapsedShelfThumbnails) {
         item(
             key = "preview:google-drive",
             contentType = "collapsedPreview",
@@ -860,7 +911,10 @@ private fun LazyGridScope.googleDriveSection(
                     .take(layoutSpec.collapsedShelfPreviewColumns(contentWidthDp))
                     .forEach { entry ->
                         BookCoverCard(
+                            title = entry.title,
+                            author = null,
                             coverSource = remoteCoverSourcesById[entry.id],
+                            coverMode = coverMode,
                             modifier = Modifier.width(collapsedCoverWidthDp.dp),
                         )
                     }
@@ -871,17 +925,20 @@ private fun LazyGridScope.googleDriveSection(
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun BooksTab(
+internal fun BooksTab(
     layoutSpec: MainShellLayoutSpec,
     bookEntries: List<BookEntry>,
     remoteBookEntries: List<RemoteBookEntry>,
     sections: List<BookshelfSectionModel>,
     bookProgressById: Map<String, Double>,
+    bookReadingStateById: Map<String, BookReadingState>,
     remoteProgressById: Map<String, Double>,
     remoteImportProgressById: Map<String, Double>,
     remoteBusyBookIds: Set<String>,
     coverSourcesById: Map<String, BookCoverSource>,
     remoteCoverSourcesById: Map<String, BookCoverSource>,
+    coverMode: BookshelfCoverMode,
+    hideCollapsedShelfThumbnails: Boolean,
     sortOption: BookSortOption,
     hasLoadedBooks: Boolean,
     isLoading: Boolean,
@@ -914,6 +971,7 @@ private fun BooksTab(
     onDeleteCandidate: (BookEntry) -> Unit,
     onExportCandidate: (BookEntry) -> Unit,
     onMarkReadCandidate: (BookEntry) -> Unit,
+    onMarkUnreadCandidate: (BookEntry) -> Unit,
     onRenameCandidate: (BookEntry) -> Unit,
     onMoveBook: (BookEntry, String?) -> Unit,
     onCreateShelfForBook: (BookEntry) -> Unit,
@@ -922,12 +980,13 @@ private fun BooksTab(
     syncSettings: SyncSettings,
     driveAuthStatus: DriveAuthStatus?,
     onSyncBook: (BookEntry, SyncDirection?) -> Unit,
+    onDownloadBook: (BookEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val fileTaskBlocked = blockingProgressMessage != null
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = hoshiSurfaces.page,
         contentColor = MaterialTheme.colorScheme.onBackground,
         contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         topBar = {
@@ -1021,6 +1080,8 @@ private fun BooksTab(
                                     remoteImportProgressById = remoteImportProgressById,
                                     remoteBusyBookIds = remoteBusyBookIds,
                                     remoteCoverSourcesById = remoteCoverSourcesById,
+                                    hideCollapsedShelfThumbnails = hideCollapsedShelfThumbnails,
+                                    coverMode = coverMode,
                                     layoutSpec = layoutSpec,
                                     contentWidthDp = contentWidthDp,
                                     fileTaskBlocked = fileTaskBlocked,
@@ -1067,7 +1128,9 @@ private fun BooksTab(
                                         BookGridCell(
                                             entry = entry,
                                             progress = bookProgressById[entry.metadata.id] ?: 0.0,
+                                            downloadProgress = remoteImportProgressById[entry.metadata.id],
                                             coverSource = coverSourcesById[entry.metadata.id],
+                                            coverMode = coverMode,
                                             layoutSpec = layoutSpec,
                                             isSelecting = isSelecting,
                                             isSelected = entry.metadata.id in selectedBookIds,
@@ -1082,6 +1145,7 @@ private fun BooksTab(
                                         )
                                         BookContextMenu(
                                             entry = entry,
+                                            readingState = bookReadingStateById[entry.metadata.id] ?: BookReadingState(),
                                             shelves = shelves,
                                             currentShelfName = section.shelfName,
                                             hideMove = section.isReading,
@@ -1090,6 +1154,7 @@ private fun BooksTab(
                                             onMoveBook = onMoveBook,
                                             onCreateShelfForBook = onCreateShelfForBook,
                                             onMarkReadCandidate = onMarkReadCandidate,
+                                            onMarkUnreadCandidate = onMarkUnreadCandidate,
                                             onRenameCandidate = onRenameCandidate,
                                             onDeleteCandidate = onDeleteCandidate,
                                             onExportCandidate = onExportCandidate,
@@ -1097,10 +1162,11 @@ private fun BooksTab(
                                             onSetBookProfile = onSetBookProfile,
                                             syncSettings = syncSettings,
                                             onSyncBook = onSyncBook,
+                                            onDownloadBook = onDownloadBook,
                                         )
                                     }
                                 }
-                            } else {
+                            } else if (!hideCollapsedShelfThumbnails) {
                                 item(
                                     key = "preview:${section.layoutKey}",
                                     contentType = "collapsedPreview",
@@ -1120,7 +1186,10 @@ private fun BooksTab(
                                             layoutSpec.collapsedShelfPreviewCoverWidthDp(contentWidthDp)
                                         section.books.take(layoutSpec.collapsedShelfPreviewColumns(contentWidthDp)).forEach { entry ->
                                             BookCoverCard(
+                                                title = entry.displayTitle,
+                                                author = entry.metadata.author,
                                                 coverSource = coverSourcesById[entry.metadata.id],
+                                                coverMode = coverMode,
                                                 modifier = Modifier.width(collapsedCoverWidthDp.dp),
                                             )
                                         }
@@ -1135,6 +1204,8 @@ private fun BooksTab(
                                 remoteImportProgressById = remoteImportProgressById,
                                 remoteBusyBookIds = remoteBusyBookIds,
                                 remoteCoverSourcesById = remoteCoverSourcesById,
+                                hideCollapsedShelfThumbnails = hideCollapsedShelfThumbnails,
+                                coverMode = coverMode,
                                 layoutSpec = layoutSpec,
                                 contentWidthDp = contentWidthDp,
                                 fileTaskBlocked = fileTaskBlocked,
@@ -1338,8 +1409,8 @@ private fun BooksTopAppBar(
             }
         },
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            scrolledContainerColor = MaterialTheme.colorScheme.background,
+            containerColor = hoshiSurfaces.page,
+            scrolledContainerColor = hoshiSurfaces.page,
         ),
     )
 }
@@ -1404,7 +1475,7 @@ private fun BookshelfSectionHeader(
         Text(
             text = count.toString(),
             style = layoutSpec.shelfCountTextStyle.toTextStyle(),
-            color = Color(0xFF8C8C92),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = textLayout.countMaxLines,
             softWrap = textLayout.countSoftWrap,
         )
@@ -1424,7 +1495,9 @@ private fun BookshelfSectionHeader(
 private fun BookGridCell(
     entry: BookEntry,
     progress: Double,
+    downloadProgress: Double?,
     coverSource: BookCoverSource?,
+    coverMode: BookshelfCoverMode,
     layoutSpec: MainShellLayoutSpec,
     isSelecting: Boolean,
     isSelected: Boolean,
@@ -1447,7 +1520,12 @@ private fun BookGridCell(
         ),
     ) {
         Box {
-            BookCoverCard(coverSource = coverSource)
+            BookCoverCard(
+                title = entry.displayTitle,
+                author = entry.metadata.author,
+                coverSource = coverSource,
+                coverMode = coverMode,
+            )
             if (isSelecting) {
                 Icon(
                     imageVector = if (isSelected) {
@@ -1464,18 +1542,18 @@ private fun BookGridCell(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
-                        .background(MaterialTheme.colorScheme.background, RoundedCornerShape(100))
+                        .background(hoshiSurfaces.page, RoundedCornerShape(100))
                         .size(28.dp),
                 )
             } else if (isBookCompleted(progress)) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
                     contentDescription = stringResource(R.string.bookshelf_read),
-                    tint = Color(0xFF8C8C92),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .background(MaterialTheme.colorScheme.background, RoundedCornerShape(100))
+                        .background(hoshiSurfaces.page, RoundedCornerShape(100))
                         .size(28.dp),
                 )
             }
@@ -1486,13 +1564,34 @@ private fun BookGridCell(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = entry.displayTitle,
+            text = buildAnnotatedString {
+                if (entry.metadata.epub == null) {
+                    appendInlineContent("cloud")
+                    append(" ")
+                }
+                append(entry.displayTitle)
+            },
+            inlineContent = mapOf(
+                "cloud" to InlineTextContent(
+                    Placeholder(1.em, 1.em, PlaceholderVerticalAlign.TextCenter),
+                ) {
+                    Icon(
+                        Icons.Rounded.CloudDownload,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                },
+            ),
             style = layoutSpec.bookTitleTextStyle.toTextStyle(),
             fontWeight = layoutSpec.bookTitleFontWeight.toFontWeight(),
             color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 2,
+            maxLines = if (downloadProgress == null) 2 else 1,
             overflow = TextOverflow.Ellipsis,
         )
+        downloadProgress?.let { value ->
+            LinearProgressIndicator(progress = { value.toFloat() }, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
@@ -1502,6 +1601,7 @@ private fun RemoteBookGridCell(
     progress: Double,
     downloadProgress: Double?,
     coverSource: BookCoverSource?,
+    coverMode: BookshelfCoverMode,
     layoutSpec: MainShellLayoutSpec,
     enabled: Boolean,
     onImport: () -> Unit,
@@ -1515,7 +1615,12 @@ private fun RemoteBookGridCell(
             onLongClick = onOpenContextMenu,
         ),
     ) {
-        BookCoverCard(coverSource = coverSource)
+        BookCoverCard(
+            title = entry.title,
+            author = null,
+            coverSource = coverSource,
+            coverMode = coverMode,
+        )
         Spacer(Modifier.height(6.dp))
         ReadingProgressPill(progress = progress)
         Spacer(Modifier.height(6.dp))
@@ -1537,68 +1642,15 @@ private fun RemoteBookGridCell(
     }
 }
 
-internal suspend fun loadBookProgressById(
-    entries: List<BookEntry>,
-    bookRepository: BookRepository,
-): Map<String, Double> =
-    entries.associate { entry ->
-        entry.metadata.id to bookRepository.loadReadingProgress(entry.root)
-    }
-
-@Composable
-private fun BookCoverCard(
-    coverSource: BookCoverSource?,
-    modifier: Modifier = Modifier,
-) {
-    val outerShape = RoundedCornerShape(7.dp)
-    val innerShape = RoundedCornerShape(6.dp)
-    val coverPlaceholderColor = Color.Gray.copy(alpha = 0.3f)
-    val coverContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-    val coverBorderColor = if (LocalHoshiDarkTheme.current) {
-        Color.White.copy(alpha = 0.18f)
-    } else {
-        Color.Black.copy(alpha = 0.06f)
-    }
-    Box(
-        modifier = Modifier
-            .then(modifier)
-            .fillMaxWidth()
-            .aspectRatio(BookCoverAspectRatio)
-            .clip(outerShape)
-            .background(coverContainerColor)
-            .border(BorderStroke(1.dp, coverBorderColor), outerShape)
-            .padding(3.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        val coverModifier = Modifier
-            .fillMaxSize()
-            .clip(innerShape)
-        if (coverSource != null) {
-            AsyncImage(
-                model = coverSource,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = coverModifier.background(coverPlaceholderColor),
-            )
-        } else {
-            Box(
-                modifier = coverModifier.background(coverPlaceholderColor),
-            )
-        }
-    }
-}
-
-private const val BookCoverAspectRatio = 0.709f
-
 @Composable
 private fun ReadingProgressPill(progress: Double, modifier: Modifier = Modifier) {
     val clamped = progress.coerceIn(0.0, 1.0).toFloat()
     val eInkMode = LocalHoshiEInkMode.current
     val colorScheme = MaterialTheme.colorScheme
-    val progressTrackColor = if (eInkMode) colorScheme.surface else Color(0xFFD7D7DB)
-    val progressFillColor = if (eInkMode) colorScheme.onSurface else Color(0xFFAFAFB4)
+    val progressTrackColor = if (eInkMode) hoshiSurfaces.group else hoshiSurfaces.nested
+    val progressFillColor = if (eInkMode) colorScheme.onSurface else colorScheme.primary
     val progressBorderColor = if (eInkMode) colorScheme.outline else Color.Transparent
-    val progressTextColor = if (eInkMode) colorScheme.onBackground else Color(0xFF76767C)
+    val progressTextColor = colorScheme.onSurfaceVariant
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1632,8 +1684,9 @@ private fun ReadingProgressPill(progress: Double, modifier: Modifier = Modifier)
 }
 
 @Composable
-private fun BookContextMenu(
+internal fun BookContextMenu(
     entry: BookEntry,
+    readingState: BookReadingState,
     shelves: List<BookShelf>,
     currentShelfName: String?,
     hideMove: Boolean,
@@ -1642,6 +1695,7 @@ private fun BookContextMenu(
     onMoveBook: (BookEntry, String?) -> Unit,
     onCreateShelfForBook: (BookEntry) -> Unit,
     onMarkReadCandidate: (BookEntry) -> Unit,
+    onMarkUnreadCandidate: (BookEntry) -> Unit,
     onRenameCandidate: (BookEntry) -> Unit,
     onDeleteCandidate: (BookEntry) -> Unit,
     onExportCandidate: (BookEntry) -> Unit,
@@ -1649,10 +1703,12 @@ private fun BookContextMenu(
     onSetBookProfile: (BookEntry, String?) -> Unit,
     syncSettings: SyncSettings,
     onSyncBook: (BookEntry, SyncDirection?) -> Unit,
+    onDownloadBook: (BookEntry) -> Unit,
 ) {
     var moveMenuExpanded by remember { mutableStateOf(false) }
     var syncMenuExpanded by remember { mutableStateOf(false) }
     var profileMenuExpanded by remember { mutableStateOf(false) }
+    var markMenuExpanded by remember { mutableStateOf(false) }
     LaunchedEffect(expanded, hideMove) {
         if (!expanded || hideMove) {
             moveMenuExpanded = false
@@ -1660,14 +1716,15 @@ private fun BookContextMenu(
         if (!expanded) {
             syncMenuExpanded = false
             profileMenuExpanded = false
+            markMenuExpanded = false
         }
     }
     DropdownMenu(
-        expanded = expanded && !moveMenuExpanded && !syncMenuExpanded && !profileMenuExpanded,
+        expanded = expanded && !moveMenuExpanded && !syncMenuExpanded && !profileMenuExpanded && !markMenuExpanded,
         onDismissRequest = onDismiss,
     ) {
-        if (syncSettings.enabled) {
-            if (syncSettings.mode == SyncMode.Manual) {
+        if (syncSettings.enabled && (syncSettings.provider == SyncProvider.Ttu || entry.metadata.epub == null)) {
+            if (syncSettings.provider == SyncProvider.Ttu && syncSettings.mode == SyncMode.Manual) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.bookshelf_sync)) },
                     trailingIcon = {
@@ -1678,11 +1735,20 @@ private fun BookContextMenu(
                     },
                     onClick = { syncMenuExpanded = true },
                 )
-            } else {
+            } else if (syncSettings.provider == SyncProvider.Ttu) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.bookshelf_sync)) },
                     onClick = {
                         onSyncBook(entry, null)
+                        onDismiss()
+                    },
+                )
+            }
+            if (syncSettings.provider == SyncProvider.Gdrive && entry.metadata.epub == null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_download)) },
+                    onClick = {
+                        onDownloadBook(entry)
                         onDismiss()
                     },
                 )
@@ -1721,14 +1787,15 @@ private fun BookContextMenu(
             },
         )
         DropdownMenuItem(
-            text = { Text(stringResource(R.string.bookshelf_mark_read)) },
-            onClick = {
-                onMarkReadCandidate(entry)
-                onDismiss()
+            text = { Text(stringResource(R.string.bookshelf_mark)) },
+            trailingIcon = {
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null)
             },
+            onClick = { markMenuExpanded = true },
         )
         DropdownMenuItem(
             text = { Text(stringResource(R.string.bookshelf_export_epub)) },
+            enabled = entry.metadata.epub != null,
             onClick = {
                 onExportCandidate(entry)
                 onDismiss()
@@ -1764,6 +1831,45 @@ private fun BookContextMenu(
         onDismiss = onDismiss,
         onSyncBook = onSyncBook,
     )
+    ReadingStateMenu(
+        entry = entry,
+        readingState = readingState,
+        expanded = expanded && markMenuExpanded,
+        onDismiss = onDismiss,
+        onMarkReadCandidate = onMarkReadCandidate,
+        onMarkUnreadCandidate = onMarkUnreadCandidate,
+    )
+}
+
+@Composable
+private fun ReadingStateMenu(
+    entry: BookEntry,
+    readingState: BookReadingState,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onMarkReadCandidate: (BookEntry) -> Unit,
+    onMarkUnreadCandidate: (BookEntry) -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        SortMenuHeader(text = stringResource(R.string.bookshelf_mark))
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.bookshelf_read)) },
+            enabled = readingState.canMarkRead,
+            onClick = {
+                onMarkReadCandidate(entry)
+                onDismiss()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.bookshelf_unread)) },
+            enabled = readingState.canMarkUnread,
+            onClick = {
+                onMarkUnreadCandidate(entry)
+                onDismiss()
+            },
+        )
+    }
 }
 
 @Composable
@@ -1939,7 +2045,11 @@ internal fun selectedBookProfileId(
 internal fun ShelfManagementDialog(
     shelves: List<BookShelf>,
     showReading: Boolean,
+    coverMode: BookshelfCoverMode,
+    hideCollapsedShelfThumbnails: Boolean,
     onShowReadingChange: (Boolean) -> Unit,
+    onCoverModeChange: (BookshelfCoverMode) -> Unit,
+    onHideCollapsedShelfThumbnailsChange: (Boolean) -> Unit,
     onCreateShelf: (String) -> Unit,
     onDeleteShelf: (String) -> Unit,
     onRenameShelf: (String, String) -> Unit,
@@ -1953,8 +2063,9 @@ internal fun ShelfManagementDialog(
         onValueChange = { newShelfName = it },
         scrollState = newShelfNameScrollState,
     )
-    val trimmedName = newShelfName.trim()
-    val shelfNames = remember(shelves) { shelves.mapTo(mutableSetOf()) { it.name } }
+    val trimmedName = newShelfName.trim().syncKey()
+    val shelfNames = remember(shelves) { shelves.mapTo(mutableSetOf()) { it.name.syncKey() } }
+    val isDuplicateName = trimmedName in shelfNames
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.bookshelf_manage_shelves)) },
@@ -1965,6 +2076,52 @@ internal fun ShelfManagementDialog(
                     .testTag(ShelfManagementShelfListTag),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                item(key = "cover-mode") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.bookshelf_covers), style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.weight(1f))
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier.width(180.dp),
+                        ) {
+                            BookshelfCoverMode.entries.forEachIndexed { index, mode ->
+                                SegmentedButton(
+                                    selected = coverMode == mode,
+                                    onClick = { onCoverModeChange(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, BookshelfCoverMode.entries.size),
+                                    icon = {},
+                                ) {
+                                    Text(
+                                        when (mode) {
+                                            BookshelfCoverMode.Show -> stringResource(R.string.bookshelf_cover_mode_show)
+                                            BookshelfCoverMode.Blur -> stringResource(R.string.bookshelf_cover_mode_blur)
+                                            BookshelfCoverMode.Hide -> stringResource(R.string.bookshelf_cover_mode_hide)
+                                        },
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "hide-collapsed-shelf-thumbnails") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(R.string.bookshelf_hide_collapsed_shelf_thumbnails),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Switch(
+                            checked = hideCollapsedShelfThumbnails,
+                            onCheckedChange = onHideCollapsedShelfThumbnailsChange,
+                        )
+                    }
+                }
                 item(key = "reading-shelf") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2023,6 +2180,10 @@ internal fun ShelfManagementDialog(
                             label = { Text(stringResource(R.string.bookshelf_shelf_name)) },
                             lineLimits = hoshiSingleLineTextFieldLineLimits(),
                             scrollState = newShelfNameScrollState,
+                            isError = isDuplicateName,
+                            supportingText = if (isDuplicateName) {
+                                { Text(stringResource(R.string.bookshelf_shelf_name_exists)) }
+                            } else null,
                             colors = hoshiOutlinedTextFieldColors(),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             modifier = Modifier.weight(1f),
@@ -2032,7 +2193,7 @@ internal fun ShelfManagementDialog(
                                 onCreateShelf(trimmedName)
                                 newShelfName = ""
                             },
-                            enabled = trimmedName.isNotEmpty(),
+                            enabled = trimmedName.isNotEmpty() && !isDuplicateName,
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.bookshelf_add_shelf))
                         }
@@ -2067,8 +2228,8 @@ private fun ShelfManagementShelfRow(
             onValueChange = { draftName = it },
             scrollState = draftScrollState,
         )
-        val trimmedName = draftName.trim()
-        val isDuplicateName = trimmedName != shelf.name && trimmedName in shelfNames
+        val trimmedName = draftName.trim().syncKey()
+        val isDuplicateName = trimmedName != shelf.name.syncKey() && trimmedName in shelfNames
         val canSaveName = trimmedName.isNotEmpty() && !isDuplicateName
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2095,7 +2256,7 @@ private fun ShelfManagementShelfRow(
             }
             IconButton(
                 onClick = {
-                    if (trimmedName != shelf.name) {
+                    if (trimmedName != shelf.name.syncKey()) {
                         onRenameShelf(shelf.name, trimmedName)
                     }
                     isRenaming = false
@@ -2173,7 +2334,7 @@ internal fun SettingsTab(
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = hoshiSurfaces.page,
         contentColor = MaterialTheme.colorScheme.onBackground,
         contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         topBar = {
@@ -2186,8 +2347,8 @@ internal fun SettingsTab(
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    scrolledContainerColor = MaterialTheme.colorScheme.background,
+                    containerColor = hoshiSurfaces.page,
+                    scrolledContainerColor = hoshiSurfaces.page,
                 ),
             )
         },
@@ -2227,8 +2388,8 @@ private fun SettingsGroupCard(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = hoshiSurfaces.group,
+        border = hoshiContainerBorder(),
         tonalElevation = 0.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -2237,6 +2398,7 @@ private fun SettingsGroupCard(
                 SettingsRow(row = row, onClick = { onDestination(row.destination) })
                 if (index != rows.lastIndex) {
                     HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                 }
@@ -2330,7 +2492,8 @@ private fun SettingsGlyph(destination: SettingsDestination, color: Color, modifi
         SettingsDestination.Dictionaries -> Icons.AutoMirrored.Rounded.MenuBook
         SettingsDestination.Anki -> Icons.Rounded.Inventory2
         SettingsDestination.Profiles -> Icons.Rounded.Person
-        SettingsDestination.Appearance -> Icons.Rounded.Palette
+        SettingsDestination.Display -> Icons.Rounded.Palette
+        SettingsDestination.Appearance -> Icons.Rounded.FormatSize
         SettingsDestination.Behavior -> Icons.Rounded.Keyboard
         SettingsDestination.Advanced -> Icons.Rounded.Settings
         SettingsDestination.ReportIssue -> Icons.Rounded.ReportProblem

@@ -73,7 +73,6 @@ class ReaderAudiobookSessionTest {
         assertEquals(ReaderViewMode.Audiobook, ReaderViewMode.fromStorage(ReaderViewMode.Audiobook.rawValue))
         assertTrue(ReaderViewMode.Audiobook.usesContinuousScroll)
         assertTrue(ReaderViewMode.Continuous.usesContinuousScroll)
-        assertFalse(ReaderViewMode.VisualNovel.usesContinuousScroll)
         assertFalse(ReaderViewMode.Paginated.usesContinuousScroll)
     }
 
@@ -142,7 +141,7 @@ class ReaderAudiobookSessionTest {
         ) = readerAudiobookTransport(viewMode, enabled, hasAudio, metrics)
 
         assertTrue(transport().visible)
-        assertFalse(transport(viewMode = ReaderViewMode.VisualNovel).visible)
+        assertFalse(transport(viewMode = ReaderViewMode.Paginated).visible)
         assertFalse(transport(enabled = false).visible)
         assertFalse(transport(hasAudio = false).visible)
         assertEquals(0, transport(hasAudio = false).reservedBottomDp)

@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.reader
 
 import java.io.File
 import moe.antimony.hoshi.epub.EpubBook
+import moe.antimony.hoshi.epub.EpubChapter
 import moe.antimony.hoshi.epub.EpubResource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -14,6 +15,20 @@ import org.junit.rules.TemporaryFolder
 class ReaderWebResourceBridgeTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
+
+    @Test fun servesBookWideImageReferencesWithoutChangingChapterMarkup() {
+        val html = "<html><body><img src='images/divider.jpg'/><img src='images/art.jpg'/></body></html>"
+        val book = EpubBook("fixture", chapters = listOf(
+            EpubChapter("a", "chapter.xhtml", "application/xhtml+xml", html),
+            EpubChapter("b", "other.xhtml", "application/xhtml+xml", "<img src='images/divider.jpg'/><img src='images/divider.jpg'/>"),
+        ), resources = mapOf("chapter.xhtml" to EpubResource("application/xhtml+xml", html.toByteArray())))
+        val bridge = ReaderWebResourceBridge(book, fontFileForRequest = { null })
+        val references = bridge.resourceForUrl("https://appassets.androidplatform.net/reader-media/image-references.json")!!
+        assertEquals("application/json", references.mediaType)
+        assertEquals("{\"images/divider.jpg\":3,\"images/art.jpg\":1}", references.data.decodeToString())
+        assertEquals(html, bridge.resourceForUrl("https://appassets.androidplatform.net/epub/chapter.xhtml")!!.data.decodeToString())
+        assertNull(bridge.resourceForUrl("https://other.example/reader-media/image-references.json"))
+    }
 
     @Test
     fun servesSanitizedEpubCssWithUtf8EncodingOnlyForAppAssetsHost() {
@@ -51,17 +66,19 @@ class ReaderWebResourceBridgeTest {
     }
 
     @Test
-    fun servesEpubHtmlWithSingleEarlyViewportMeta() {
+    fun servesValidEpubXhtmlWithoutRewritingPublisherMarkup() {
+        val xhtml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+            <head><meta name="viewport" content="width=320"></meta></head>
+            <body><p>Reader text</p></body>
+            </html>
+        """.trimIndent()
         val bridge = ReaderWebResourceBridge(
             book = bookWithResource(
                 path = "chapter.xhtml",
                 mediaType = "application/xhtml+xml",
-                bytes = """
-                    <html>
-                    <head><meta name="viewport" content="width=320"></head>
-                    <body><p>Reader text</p></body>
-                    </html>
-                """.trimIndent().toByteArray(),
+                bytes = xhtml.toByteArray(),
             ),
             fontFileForRequest = { null },
         )
@@ -71,10 +88,32 @@ class ReaderWebResourceBridgeTest {
 
         assertEquals("application/xhtml+xml", resource.mediaType)
         assertEquals("UTF-8", resource.encoding)
-        assertEquals(1, Regex("""<meta\s+name=["']viewport["']""").findAll(html).count())
-        assertTrue(html.contains("width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"))
-        assertTrue(html.contains("""user-scalable=no" />"""))
-        assertTrue(html.contains("<p>Reader text</p>"))
+        assertEquals(xhtml, html)
+    }
+
+    @Test
+    fun keepsXmlDeclarationAtDocumentStartForAndroidXhtmlParsing() {
+        val bridge = ReaderWebResourceBridge(
+            book = bookWithResource(
+                path = "chapter.xhtml",
+                mediaType = "application/xhtml+xml",
+                bytes = """
+
+                      <?xml version="1.0" encoding="UTF-8"?>
+                      <html xmlns="http://www.w3.org/1999/xhtml">
+                      <head><title>Reader</title></head>
+                      <body><p>Reader text</p></body>
+                      </html>
+                """.trimIndent().toByteArray(),
+            ),
+            fontFileForRequest = { null },
+        )
+
+        val resource = bridge.resourceForUrl("https://appassets.androidplatform.net/epub/chapter.xhtml")
+        val html = resource!!.data.decodeToString()
+
+        assertTrue(html.startsWith("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"))
+        assertTrue(html.contains("<body><p>Reader text</p></body>"))
     }
 
     @Test

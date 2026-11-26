@@ -8,6 +8,16 @@ import kotlinx.serialization.json.Json
 
 class AnkiUiStateTest {
     @Test
+    fun popupPreventsAccidentalDuplicatesOnlyWhileDuplicatesAreAllowed() {
+        val settings = AnkiSettings(allowDupes = true, preventAccidentalDuplicates = true)
+
+        assertTrue(AnkiUiState(settings = settings).popupSettings.preventAccidentalDuplicates)
+        assertFalse(AnkiUiState(settings = settings.copy(allowDupes = false)).popupSettings.preventAccidentalDuplicates)
+        assertFalse(AnkiUiState(settings = settings.copy(preventAccidentalDuplicates = false)).popupSettings.preventAccidentalDuplicates)
+        assertFalse(AnkiUiState().popupSettings.preventAccidentalDuplicates)
+    }
+
+    @Test
     fun restoresEditableNoteTypeFromPersistedSettingsAfterProcessRestart() {
         val lapis = AnkiNoteType(
             id = 7L,
@@ -168,29 +178,6 @@ class AnkiUiStateTest {
 
         assertTrue(state.popupSettings.needsAudio)
         assertTrue(state.popupSettings.needsSasayakiAudio)
-    }
-
-    @Test
-    fun popupEmbedMediaHonorsTheGlobalSetting() {
-        val noteType = AnkiNoteType(5, "Basic", listOf("Front"))
-        val format = AnkiCardFormat(
-            id = "format",
-            name = "Default",
-            selectedDeckId = 3,
-            selectedNoteTypeId = 5,
-            fieldMappings = mapOf("Front" to "{expression}"),
-        )
-        fun state(embedMedia: Boolean) = AnkiUiState(
-            settings = AnkiSettings(
-                cardFormats = listOf(format),
-                availableDecks = listOf(AnkiDeck(3, "Mining")),
-                availableNoteTypes = listOf(noteType),
-                embedMedia = embedMedia,
-            ),
-        )
-
-        assertFalse(state(embedMedia = false).popupSettings.embedMedia)
-        assertTrue(state(embedMedia = true).popupSettings.embedMedia)
     }
 
     @Test

@@ -29,6 +29,7 @@ class BookMetadataStorageTest {
         val metadata = BookMetadata(
             id = bookId,
             title = "屍人荘の殺人",
+            author = "今村昌弘",
             epub = "book-a.epub",
             renamedTitle = "Custom Shelf Title",
             cover = "Books/book-a/cover.jpg",
@@ -42,6 +43,7 @@ class BookMetadataStorageTest {
         assertEquals(bookId, saved.getValue("id").jsonPrimitive.content)
         UUID.fromString(saved.getValue("id").jsonPrimitive.content)
         assertEquals("屍人荘の殺人", saved.getValue("title").jsonPrimitive.content)
+        assertEquals("今村昌弘", saved.getValue("author").jsonPrimitive.content)
         assertEquals("book-a.epub", saved.getValue("epub").jsonPrimitive.content)
         assertEquals("Custom Shelf Title", saved.getValue("renamedTitle").jsonPrimitive.content)
         assertEquals("Books/book-a/cover.jpg", saved.getValue("cover").jsonPrimitive.content)
@@ -69,6 +71,7 @@ class BookMetadataStorageTest {
 
         assertEquals("Original Title", metadata.title)
         assertEquals(null, metadata.epub)
+        assertEquals(null, metadata.author)
         assertEquals(null, metadata.renamedTitle)
         assertEquals("Original Title", metadata.displayTitle)
     }
@@ -184,6 +187,7 @@ class BookMetadataStorageTest {
         root.resolve("Sasayaki").mkdirs()
         root.resolve("Sasayaki/sasayaki_audio.m4b").writeBytes(byteArrayOf(1, 2, 3))
         root.resolve("sasayaki_playback.json").writeText("""{"lastPosition":12.0,"audioFileName":"sasayaki_audio.m4b"}""")
+        root.resolve("sasayaki_transcript.json").writeText("""{"through":12.0,"duration":60,"tokens":[]}""")
         storage.saveMetadata(
             root,
             BookMetadata(
@@ -200,9 +204,11 @@ class BookMetadataStorageTest {
         assertTrue(root.resolve("legacy-book.epub").isFile)
         assertTrue(root.resolve("Sasayaki/sasayaki_audio.m4b").isFile)
         assertTrue(root.resolve("sasayaki_playback.json").isFile)
+        assertTrue(root.resolve("sasayaki_transcript.json").isFile)
         ZipFile(root.resolve("legacy-book.epub")).use { zip ->
             assertFalse(zip.entries().asSequence().any { it.name.startsWith("Sasayaki/") })
             assertFalse(zip.entries().asSequence().any { it.name == "sasayaki_playback.json" })
+            assertFalse(zip.entries().asSequence().any { it.name == "sasayaki_transcript.json" })
         }
     }
 
@@ -317,6 +323,7 @@ class BookMetadataStorageTest {
     fun loadBookEntryMigratesLegacyFolderLookupToUuidMetadata() = runBlocking {
         val storage = BookStorage(Files.createTempDirectory("hoshi-metadata-fallback-id").toFile())
         val root = storage.createBookDirectory("folder-only")
+        storage.saveMetadata(root, BookMetadata("folder-only", folder = "folder-only", lastAccess = 0.0))
         storage.saveShelves(listOf(BookShelf(name = "Legacy", bookIds = listOf("folder-only"))))
 
         val entry = storage.loadBookEntry("folder-only")
@@ -333,7 +340,7 @@ class BookMetadataStorageTest {
     fun deleteBookRemovesBookDirectory() = runBlocking {
         val storage = BookStorage(Files.createTempDirectory("hoshi-metadata-delete").toFile())
         val root = storage.createBookDirectory("delete-me")
-        root.resolve("metadata.json").writeText("{}")
+        storage.saveMetadata(root, BookMetadata(id = UUID.randomUUID().toString(), title = "Delete me", folder = root.name, lastAccess = 0.0))
 
         storage.deleteBook(root)
 
@@ -352,15 +359,17 @@ class BookMetadataStorageTest {
             BookShelf(name = "Novels", bookIds = emptyList()),
         )
 
+        for ((folder, id) in listOf("a" to bookA, "b" to bookB)) {
+            val root = storage.createBookDirectory(folder)
+            storage.saveMetadata(root, BookMetadata(id, folder = folder, lastAccess = 0.0))
+        }
         storage.saveShelves(shelves)
 
         val shelvesFile = filesDir.resolve("Books/shelves.json")
-        val saved = Json.parseToJsonElement(shelvesFile.readText()).jsonArray
-        assertEquals("Manga", saved[0].jsonObject.getValue("name").jsonPrimitive.content)
-        assertEquals(bookA, saved[0].jsonObject.getValue("bookIds").jsonArray[0].jsonPrimitive.content)
-        assertEquals(bookB, saved[0].jsonObject.getValue("bookIds").jsonArray[1].jsonPrimitive.content)
-        assertEquals("Novels", saved[1].jsonObject.getValue("name").jsonPrimitive.content)
-        assertEquals(shelves, storage.loadShelves())
+        val saved = Json.parseToJsonElement(shelvesFile.readText()).jsonObject
+        assertEquals("0", saved.getValue("Manga").jsonObject.getValue("value").jsonPrimitive.content)
+        assertEquals("1", saved.getValue("Novels").jsonObject.getValue("value").jsonPrimitive.content)
+        assertEquals(shelves.map { it.name to it.bookIds.toSet() }, storage.loadShelves().map { it.name to it.bookIds.toSet() })
     }
 
     @Test
@@ -450,6 +459,105 @@ class BookMetadataStorageTest {
     }
 
     @Test
+    fun importedBookDirectoryCapsLongUtf8TitleForPackedEpubName() = runBlocking {
+        val storage = BookStorage(Files.createTempDirectory("hoshi-long-book-title").toFile())
+        val title = "長".repeat(86)
+
+        val root = storage.createBookDirectoryForImportedTitle(title)
+
+        assertTrue(root.name.toByteArray(Charsets.UTF_8).size <= 250)
+        assertTrue("${root.name}.epub".toByteArray(Charsets.UTF_8).size <= 255)
+        assertTrue(root.name.startsWith("長"))
+        assertTrue(root.name.substringAfterLast('-').matches(Regex("[0-9a-f]{16}")))
+    }
+
+    @Test
+    fun importedBookDirectoryKeepsByteSafeTitleUnchanged() = runBlocking {
+        val storage = BookStorage(Files.createTempDirectory("hoshi-safe-book-title").toFile())
+        val title = "a".repeat(250)
+
+        val root = storage.createBookDirectoryForImportedTitle(title)
+
+        assertEquals(title, root.name)
+    }
+
+    @Test
+    fun importedBookDirectoryShortensTitleOneByteOverLimit() = runBlocking {
+        val storage = BookStorage(Files.createTempDirectory("hoshi-overlong-book-title").toFile())
+        val title = "a".repeat(251)
+
+        val root = storage.createBookDirectoryForImportedTitle(title)
+
+        assertTrue(root.name.toByteArray(Charsets.UTF_8).size <= 250)
+        assertFalse(root.name == title)
+        assertTrue(root.name.substringAfterLast('-').matches(Regex("[0-9a-f]{16}")))
+    }
+
+    @Test
+    fun importedBookDirectoryMapsLongTitlesDeterministicallyWithoutPrefixCollisions() = runBlocking {
+        val storage = BookStorage(Files.createTempDirectory("hoshi-long-book-dedupe").toFile())
+        val sharedPrefix = "長".repeat(86)
+
+        val first = storage.createBookDirectoryForImportedTitle("${sharedPrefix}甲")
+        val duplicate = storage.createBookDirectoryForImportedTitle("${sharedPrefix}甲")
+        val different = storage.createBookDirectoryForImportedTitle("${sharedPrefix}乙")
+
+        assertEquals(first.canonicalFile, duplicate.canonicalFile)
+        assertFalse(first.name == different.name)
+        assertTrue(first.name.toByteArray(Charsets.UTF_8).size <= 250)
+        assertTrue(different.name.toByteArray(Charsets.UTF_8).size <= 250)
+    }
+
+    @Test
+    fun importedBookDirectoryDoesNotSplitEmojiSurrogatePairAtUtf8Boundary() = runBlocking {
+        val storage = BookStorage(Files.createTempDirectory("hoshi-emoji-book-title").toFile())
+        val title = "a".repeat(232) + "📚".repeat(8)
+
+        val root = storage.createBookDirectoryForImportedTitle(title)
+
+        assertTrue(root.name.toByteArray(Charsets.UTF_8).size <= 250)
+        assertFalse(root.name.any { Character.isSurrogate(it) })
+    }
+
+    @Test
+    fun importedBookDirectoryKeepsCombiningCodePointsValidAtUtf8Boundary() = runBlocking {
+        val storage = BookStorage(Files.createTempDirectory("hoshi-combining-book-title").toFile())
+        val title = "e\u0301".repeat(100)
+
+        val root = storage.createBookDirectoryForImportedTitle(title)
+        val encoded = root.name.toByteArray(Charsets.UTF_8)
+
+        assertTrue(encoded.size <= 250)
+        assertEquals(root.name, encoded.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun sasayakiMatchSourceSurvivesStorageAndRecognizesLegacyTranscription() = runBlocking {
+        val storage = BookStorage(Files.createTempDirectory("hoshi-sasayaki-source").toFile())
+        val root = storage.createBookDirectory("book")
+        val sidecar = root.resolve("sasayaki_match.json")
+        fun legacy(id: String) = """{"matches":[{"id":"$id","startTime":1.0,"endTime":2.0,"text":"本文","chapterIndex":3,"start":10,"length":2}],"unmatched":0}"""
+        sidecar.writeText(legacy("3-10"))
+        assertEquals(SasayakiMatchSource.Transcription, storage.loadSasayakiMatch(root)!!.source)
+        sidecar.writeText(legacy("0"))
+        assertEquals(SasayakiMatchSource.Subtitles, storage.loadSasayakiMatch(root)!!.source)
+        sidecar.writeText(legacy("3-11"))
+        assertEquals(SasayakiMatchSource.Subtitles, storage.loadSasayakiMatch(root)!!.source)
+        sidecar.writeText("""{"matches":[],"unmatched":0}""")
+        assertEquals(SasayakiMatchSource.Subtitles, storage.loadSasayakiMatch(root)!!.source)
+
+        // Explicit provenance works even before the first successful match.
+        for (source in SasayakiMatchSource.entries) {
+            val match = SasayakiMatchData(emptyList(), 1, source)
+            storage.saveSasayakiMatch(root, match)
+            assertEquals(match, storage.loadSasayakiMatch(root))
+        }
+        // Explicit provenance takes priority over the legacy ID heuristic.
+        sidecar.writeText(legacy("3-10").dropLast(1) + """, "source":"subtitles"}""")
+        assertEquals(SasayakiMatchSource.Subtitles, storage.loadSasayakiMatch(root)!!.source)
+    }
+
+    @Test
     fun savesAndLoadsIosCompatibleSasayakiSidecars() = runBlocking {
         val storage = BookStorage(Files.createTempDirectory("hoshi-sasayaki-sidecars").toFile())
         val root = storage.createBookDirectory("book")
@@ -474,26 +582,27 @@ class BookMetadataStorageTest {
         storage.saveSasayakiPlayback(root, playback)
 
         assertEquals(match, storage.loadSasayakiMatch(root))
-        assertEquals(playback, storage.loadSasayakiPlayback(root))
+        assertEquals(playback, storage.loadSasayakiPlayback(root)?.copy(modified = null))
         assertEquals(true, root.resolve("sasayaki_match.json").isFile)
         assertEquals(true, root.resolve("sasayaki_playback.json").isFile)
 
         storage.saveSasayakiPlayback(root, copiedPlayback)
 
-        assertEquals(copiedPlayback, storage.loadSasayakiPlayback(root))
+        assertEquals(copiedPlayback, storage.loadSasayakiPlayback(root)?.copy(modified = null))
     }
 
     @Test
     fun savesAndLoadsIosCompatibleHighlightSidecar() = runBlocking {
         val storage = BookStorage(Files.createTempDirectory("hoshi-highlight-sidecars").toFile())
         val root = storage.createBookDirectory("book")
-        val highlightId = UUID.randomUUID().toString()
+        val highlightId = UUID.randomUUID().toString().uppercase()
         val highlights = listOf(
             ReaderHighlight(
                 id = highlightId,
                 character = 42,
                 offset = 7,
                 text = "食べる",
+                textFurigana = "食(た)べる",
                 color = HighlightColor.Green,
                 createdAt = 801187200.5,
             ),
@@ -501,11 +610,12 @@ class BookMetadataStorageTest {
 
         storage.saveHighlights(root, highlights)
 
-        val saved = Json.parseToJsonElement(root.resolve("highlights.json").readText()).jsonArray.single().jsonObject
+        val saved = Json.parseToJsonElement(root.resolve("highlights.json").readText()).jsonObject.getValue(highlightId).jsonObject.getValue("value").jsonObject
         assertEquals(highlightId, saved.getValue("id").jsonPrimitive.content)
         assertEquals(42, saved.getValue("character").jsonPrimitive.content.toInt())
         assertEquals(7, saved.getValue("offset").jsonPrimitive.content.toInt())
         assertEquals("食べる", saved.getValue("text").jsonPrimitive.content)
+        assertEquals("食(た)べる", saved.getValue("textFurigana").jsonPrimitive.content)
         assertEquals("green", saved.getValue("color").jsonPrimitive.content)
         assertEquals(801187200.5, saved.getValue("createdAt").jsonPrimitive.double, 0.0)
         assertEquals(highlights, storage.loadHighlights(root))

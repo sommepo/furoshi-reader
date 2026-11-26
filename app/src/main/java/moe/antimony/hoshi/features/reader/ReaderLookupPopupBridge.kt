@@ -107,6 +107,11 @@ internal data class ReaderLookupPopupFramePayload(
     val selectionOffsetY: Double,
     val iframeUrl: String,
     val contentKey: String? = null,
+    val sourceText: String? = null,
+    val sourceSentenceOffset: Int? = null,
+    val ttsVisible: Boolean = false,
+    val ttsWasPaused: Boolean = false,
+    val ttsIsPlaying: Boolean = false,
 ) {
     companion object {
         fun fromPopup(
@@ -120,6 +125,10 @@ internal data class ReaderLookupPopupFramePayload(
             sasayakiIsPlaying: Boolean = false,
             iframeUrl: String = readerLookupPopupIframeUrl(),
             includeInitialEntryJson: Boolean = true,
+            sourceText: String? = null,
+            ttsAvailable: Boolean = false,
+            ttsWasPaused: Boolean = false,
+            ttsIsPlaying: Boolean = false,
         ): ReaderLookupPopupFramePayload {
             val state = popup.state
             val selectionRect = state.selection.rect
@@ -157,6 +166,9 @@ internal data class ReaderLookupPopupFramePayload(
                 backCount = backCount,
                 forwardCount = forwardCount,
                 sasayakiVisible = hasSasayakiCue,
+                ttsVisible = ttsAvailable && !hasSasayakiCue && popup.readerChapterIndex != null && state.selection.normalizedOffset != null,
+                ttsWasPaused = ttsWasPaused,
+                ttsIsPlaying = ttsIsPlaying,
                 sasayakiWasPaused = sasayakiWasPaused,
                 sasayakiIsPlaying = sasayakiIsPlaying,
                 darkMode = state.darkMode,
@@ -170,6 +182,7 @@ internal data class ReaderLookupPopupFramePayload(
                     hasSasayakiCue = hasSasayakiCue,
                 ),
                 iframeUrl = iframeUrl,
+                sourceText = sourceText,
             )
         }
     }
@@ -255,6 +268,23 @@ internal sealed class ReaderLookupPopupBridgeMessage {
         val query: String,
     ) : ReaderLookupPopupBridgeMessage()
 
+    data class SourceHistoryRestored(
+        override val popupId: String,
+        override val messageId: String?,
+        val sentenceOffset: Int?,
+    ) : ReaderLookupPopupBridgeMessage()
+
+    data class KanjiRedirect(
+        override val popupId: String,
+        override val messageId: String?,
+        val kanji: String,
+    ) : ReaderLookupPopupBridgeMessage()
+
+    data class KanjiRedirectCommitted(
+        override val popupId: String,
+        override val messageId: String?,
+    ) : ReaderLookupPopupBridgeMessage()
+
     data class GetEntry(
         override val popupId: String,
         override val messageId: String?,
@@ -287,6 +317,12 @@ internal sealed class ReaderLookupPopupBridgeMessage {
         override val popupId: String,
         override val messageId: String?,
     ) : ReaderLookupPopupBridgeMessage()
+
+    data class TtsReplaySentence(override val popupId: String, override val messageId: String?) : ReaderLookupPopupBridgeMessage()
+
+    data class TtsTogglePlayback(override val popupId: String, override val messageId: String?) : ReaderLookupPopupBridgeMessage()
+
+    data class TtsPlayForward(override val popupId: String, override val messageId: String?) : ReaderLookupPopupBridgeMessage()
 
     data class SasayakiReplayCue(
         override val popupId: String,
@@ -359,6 +395,21 @@ internal sealed class ReaderLookupPopupBridgeMessage {
                     messageId = messageId ?: return null,
                     query = payload.string("body") ?: return null,
                 )
+                "sourceHistoryRestored" -> {
+                    val body = payload.obj("body") ?: return null
+                    val offset = if (body["sentenceOffset"] is JsonNull) null else
+                        body.int("sentenceOffset")?.takeIf { it >= 0 } ?: return null
+                    SourceHistoryRestored(popupId, messageId, offset)
+                }
+                "kanjiRedirect" -> KanjiRedirect(
+                    popupId = popupId,
+                    messageId = messageId ?: return null,
+                    kanji = payload.string("body")?.takeIf { it.codePointCount(0, it.length) == 1 } ?: return null,
+                )
+                "kanjiRedirectCommitted" -> KanjiRedirectCommitted(
+                    popupId = popupId,
+                    messageId = messageId,
+                )
                 "getEntry" -> GetEntry(
                     popupId = popupId,
                     messageId = messageId ?: return null,
@@ -377,6 +428,9 @@ internal sealed class ReaderLookupPopupBridgeMessage {
                 }
                 "navigateBack" -> NavigateBack(popupId, messageId)
                 "navigateForward" -> NavigateForward(popupId, messageId)
+                "ttsReplaySentence" -> TtsReplaySentence(popupId, messageId)
+                "ttsTogglePlayback" -> TtsTogglePlayback(popupId, messageId)
+                "ttsPlayForward" -> TtsPlayForward(popupId, messageId)
                 "sasayakiReplayCue" -> SasayakiReplayCue(popupId, messageId)
                 "sasayakiTogglePlayback" -> SasayakiTogglePlayback(popupId, messageId)
                 "sasayakiPlayForward" -> SasayakiPlayForward(popupId, messageId)
@@ -452,7 +506,11 @@ internal object ReaderLookupPopupWebBridge {
     private fun isSupported(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
 
-    fun install(webView: WebView, callbackHolder: ReaderLookupPopupBridgeCallbackHolder) {
+    fun install(
+        webView: WebView,
+        callbackHolder: ReaderLookupPopupBridgeCallbackHolder,
+        isActive: () -> Boolean = { true },
+    ) {
         if (!isSupported()) return
         WebViewCompat.addWebMessageListener(
             webView,
@@ -462,7 +520,7 @@ internal object ReaderLookupPopupWebBridge {
             val data = message.data ?: return@addWebMessageListener
             val parsed = ReaderLookupPopupBridgeMessage.fromJson(data) ?: return@addWebMessageListener
             webView.post {
-                callbackHolder.callbacks.onMessage(parsed)
+                if (isActive()) callbackHolder.callbacks.onMessage(parsed)
             }
         }
     }
@@ -506,8 +564,8 @@ internal class ReaderLookupPopupResourceHandler(
 
     private fun handleFontRequest(uri: Uri): WebResourceResponse? {
         if (uri.scheme != "https" || uri.host != "appassets.androidplatform.net") return null
-        val fileName = uri.lastPathSegment?.takeIf { uri.path.orEmpty().startsWith("/fonts/") } ?: return null
-        val fontFile = fontManager.fontFileForRequest(fileName) ?: return null
+        val relativePath = readerLookupPopupFontPath(uri.path) ?: return null
+        val fontFile = fontManager.fontFileForRequest(relativePath) ?: return null
         return WebResourceResponse(
             fontFile.popupFontMediaType(),
             null,
@@ -533,6 +591,11 @@ internal class ReaderLookupPopupResourceHandler(
         )
 }
 
+internal fun readerLookupPopupFontPath(path: String?): String? = path
+    ?.takeIf { it.startsWith("/fonts/") }
+    ?.removePrefix("/fonts/")
+    ?.takeIf(String::isNotBlank)
+
 internal data class LookupPopupAssetResponse(
     val mimeType: String,
     val content: String,
@@ -541,16 +604,20 @@ internal data class LookupPopupAssetResponse(
 internal fun lookupPopupAssetResponse(name: String, assets: LookupPopupAssets): LookupPopupAssetResponse? {
     val content = when (name) {
         "popup.css" -> assets.popupCss
-        "language-ja.js" -> assets.languageJapaneseJs
-        "selection-ja.js" -> assets.selectionJapaneseJs
-        "selection-en.js" -> assets.selectionEnglishJs
+        "popup-theme.css" -> assets.popupThemeCss
+        "language-ja.js" -> assets.languageAssets.languageJapaneseJs
+        "selection-ja.js" -> assets.languageAssets.selectionJapaneseJs
+        "selection-en.js" -> assets.languageAssets.selectionEnglishJs
+        "language-cjk.js" -> assets.languageAssets.languageCjkJs
+        "selection-zh.js" -> assets.languageAssets.selectionChineseJs
+        "selection-ko.js" -> assets.languageAssets.selectionKoreanJs
         "selection.js" -> assets.selectionJs
         "popup.js" -> assets.popupJs
         "popup-gestures.js" -> assets.popupGesturesJs
         "reader-popup-host.js" -> assets.readerPopupHostJs
         else -> return null
     }
-    val mimeType = if (name == "popup.css") "text/css" else "application/javascript"
+    val mimeType = if (name.endsWith(".css")) "text/css" else "application/javascript"
     return LookupPopupAssetResponse(mimeType, content)
 }
 

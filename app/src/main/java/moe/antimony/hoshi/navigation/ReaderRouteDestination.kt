@@ -3,12 +3,17 @@ package moe.antimony.hoshi.navigation
 import android.util.Log
 import android.view.KeyEvent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.isSystemInDarkTheme
+import moe.antimony.hoshi.ui.theme.LocalSystemDarkTheme
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,8 +27,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.ui.ErrorDetailsText
+import moe.antimony.hoshi.ui.HoshiAlertDialog
+import androidx.compose.material3.TextButton
+import moe.antimony.hoshi.ui.withErrorDetails
 import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.EpubBook
@@ -34,12 +44,17 @@ import moe.antimony.hoshi.features.reader.ReaderStartPlayback
 import moe.antimony.hoshi.features.reader.chapterPositionForCharacter
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.ReaderWebView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import moe.antimony.hoshi.LocalHoshiUiDependencies
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookMetadata
-import moe.antimony.hoshi.features.settings.collectAsLoadedSettings
+import moe.antimony.hoshi.features.settings.SettingsLoadState
+import moe.antimony.hoshi.features.settings.collectAsSettingsLoadState
+import moe.antimony.hoshi.features.sync.SyncProvider
 import moe.antimony.hoshi.features.sync.SyncDirection
 import moe.antimony.hoshi.features.sync.SyncResult
 import moe.antimony.hoshi.features.wallpaper.BookCoverWallpaperViewModel
@@ -50,22 +65,36 @@ internal fun ReaderRouteDestination(
     startCharacter: Int? = null,
     audiobookSession: Boolean = false,
     autoplay: Boolean = false,
+    skipSyncOnOpen: Boolean = false,
     stateHolder: ReaderRouteStateHolder,
     readerSettings: ReaderSettings,
-    onReaderSettingsChange: (ReaderSettings) -> Unit,
+    onReaderSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onReaderKeyEventHandlerChange: (((KeyEvent) -> Boolean)?) -> Unit,
     onBookmarkSaved: () -> Unit,
+    onBookLoaded: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val appContainer = LocalHoshiUiDependencies.current
     val bookCoverWallpaperViewModel: BookCoverWallpaperViewModel = hiltViewModel()
-    val bookCoverSnackbarHostState = remember { SnackbarHostState() }
+    var operationError by remember { mutableStateOf<String?>(null) }
+    operationError?.let { message ->
+        HoshiAlertDialog(
+            onDismissRequest = { operationError = null },
+            text = { ErrorDetailsText(message) },
+            confirmButton = {
+                TextButton(onClick = { operationError = null }) { Text(stringResource(R.string.action_ok)) }
+            },
+        )
+    }
+    val statisticsSaveFailedMessage = stringResource(R.string.statistics_operation_failed)
     val bookCoverPublishFailedMessage = stringResource(R.string.book_cover_wallpaper_publish_failed)
     val iReaderNotSelectedMessage =
         stringResource(R.string.book_cover_wallpaper_ireader_not_selected_error)
-    val syncSettings = appContainer.syncSettingsRepository.settings.collectAsLoadedSettings()
-    val sasayakiSettings = appContainer.sasayakiSettingsRepository.settings.collectAsLoadedSettings()
+    val syncSettings = (appContainer.syncSettingsRepository.settings.collectAsSettingsLoadState()
+        as? SettingsLoadState.Loaded)?.value
+    val sasayakiSettings = (appContainer.sasayakiSettingsRepository.settings.collectAsSettingsLoadState()
+        as? SettingsLoadState.Loaded)?.value
     val autoSyncState = ReaderRouteAutoSyncState(
         syncSettings = syncSettings,
         sasayakiSettings = sasayakiSettings,
@@ -75,10 +104,7 @@ internal fun ReaderRouteDestination(
     val autoSyncExportController = remember(bookId, appContainer) {
         ReaderAutoSyncExportController(appContainer.appScope)
     }
-    val systemDarkTheme = isSystemInDarkTheme()
-    val readerLoadingBackground = Modifier.background(
-        Color(readerSettings.backgroundColor(systemDarkTheme)),
-    )
+    val systemDarkTheme = LocalSystemDarkTheme.current
     val routeState by produceState<ReaderRouteRenderState>(
         ReaderRouteRenderState.Loading,
         bookId,
@@ -90,7 +116,13 @@ internal fun ReaderRouteDestination(
                 syncSettings = syncSettings ?: appContainer.syncSettingsRepository.settings.first(),
                 sasayakiSettings = sasayakiSettings ?: appContainer.sasayakiSettingsRepository.settings.first(),
             )
-            if (initialAutoSyncState.shouldSyncOnOpen) {
+            if (initialAutoSyncState.syncSettings?.let { it.enabled && it.provider == SyncProvider.Gdrive } == true) {
+                if (!skipSyncOnOpen) appContainer.googleDriveSyncManager.syncAutomatically(entry.metadata)
+                if (appContainer.bookRepository.loadMetadata(entry.root)?.epub == null) {
+                    withContext(Dispatchers.Main.immediate) { onClose() }
+                    error("Book was deleted.")
+                }
+            } else if (initialAutoSyncState.shouldSyncOnOpen) {
                 runCatching {
                     appContainer.syncManager.syncBook(
                         entry = entry,
@@ -104,6 +136,7 @@ internal fun ReaderRouteDestination(
             }
         }
         value = loaded.activateProfileAndPrepareRender(
+            beforeProfileActivation = onBookLoaded,
             activateForBook = { metadata ->
                 appContainer.profileActivationService.activateForBook(metadata).let { profile ->
                     ContentLanguageProfile.fromDictionaryLanguageId(profile.dictionaryLanguageId)
@@ -136,7 +169,7 @@ internal fun ReaderRouteDestination(
                         iReaderNotSelectedMessage
                     else -> bookCoverPublishFailedMessage
                 }
-                bookCoverSnackbarHostState.showSnackbar(message)
+                operationError = bookCoverPublishFailureMessage(result, message)
             }
         } else if (readyState == null) {
             bookCoverPublicationCoordinator.shouldPublish(ReaderBookCoverPublicationEvent.NotReady)
@@ -168,10 +201,19 @@ internal fun ReaderRouteDestination(
     }
 
     fun flushExport() {
-        autoSyncExportController.flushExport(autoSyncState.isReaderAutoSyncEnabled)
+        if (syncSettings?.provider == SyncProvider.Gdrive) {
+            appContainer.appScope.launch {
+                autoSyncExportController.flushSaves()
+                appContainer.googleDriveSyncManager.syncAutomatically()
+            }
+        } else autoSyncExportController.flushExport(autoSyncState.isReaderAutoSyncEnabled)
     }
 
     fun importOnForeground(entry: BookEntry) {
+        if (syncSettings?.provider == SyncProvider.Gdrive) {
+            bookmarkScope.launch { appContainer.googleDriveSyncManager.syncAutomatically(entry.metadata) }
+            return
+        }
         if (!autoSyncState.isReaderAutoSyncEnabled) return
         bookmarkScope.launch {
             val result = runCatching {
@@ -195,14 +237,11 @@ internal fun ReaderRouteDestination(
             backgroundColor = Color(readerSettings.backgroundColor(systemDarkTheme)),
             modifier = modifier.fillMaxSize(),
         )
-        is ReaderRouteRenderState.Error -> Box(
-            modifier = modifier
-                .fillMaxSize()
-                .then(readerLoadingBackground),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(state.message)
-        }
+        is ReaderRouteRenderState.Error -> ReaderOpenFailurePage(
+            error = state.cause,
+            onClose = onClose,
+            modifier = modifier,
+        )
         is ReaderRouteRenderState.Ready -> {
             val readyState = state.loadState
             var routeReaderSettings by remember(readyState.entry.metadata.id, state.readerSettings) {
@@ -234,14 +273,21 @@ internal fun ReaderRouteDestination(
                     initialChapterIndex = initialPosition.index,
                     initialProgress = initialPosition.progress,
                     readerSettings = audiobookSessionState.displayedSettings(routeReaderSettings),
-                    onReaderSettingsChange = { settings ->
+                    onReaderSettingsChange = { transform ->
+                        val displayed = audiobookSessionState.displayedSettings(routeReaderSettings)
+                        val changed = transform(displayed)
                         val change = audiobookSessionState.settingsChange(
-                            changed = settings,
+                            changed = changed,
                             persisted = routeReaderSettings,
                         )
                         audiobookSessionState = change.session
                         routeReaderSettings = change.persisted
-                        onReaderSettingsChange(change.persisted)
+                        onReaderSettingsChange { persisted ->
+                            audiobookSessionState.settingsChange(
+                                changed = transform(audiobookSessionState.displayedSettings(persisted)),
+                                persisted = persisted,
+                            ).persisted
+                        }
                     },
                     startPlayback = readerRouteStartPlayback(
                         autoplay = autoplay,
@@ -250,25 +296,41 @@ internal fun ReaderRouteDestination(
                     onReaderKeyEventHandlerChange = onReaderKeyEventHandlerChange,
                     onSaveBookmark = { chapterIndex, progress, statistics ->
                         autoSyncExportController.launchSave {
-                            stateHolder.saveBookmark(
-                                state = readyState,
-                                chapterIndex = chapterIndex,
-                                progress = progress,
-                                statistics = statistics,
-                                onBookmarkSaved = onBookmarkSaved,
-                            )
-                        }
+                            try {
+                                stateHolder.saveBookmark(
+                                    state = readyState,
+                                    chapterIndex = chapterIndex,
+                                    progress = progress,
+                                    statistics = statistics,
+                                    onBookmarkSaved = onBookmarkSaved,
+                                )
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                bookmarkScope.launch { operationError = statisticsSaveFailedMessage.withErrorDetails(error) }
+                            }
+                        }.also { appContainer.bookRepository.trackReaderSave(readyState.bookRoot, it) }
                         scheduleExport(readyState.entry)
                     },
+                    onSaveStatistics = { statistics ->
+                        autoSyncExportController.launchSave {
+                            try {
+                                appContainer.bookRepository.saveTrackedSessions(readyState.bookRoot, statistics)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                bookmarkScope.launch { operationError = statisticsSaveFailedMessage.withErrorDetails(error) }
+                            }
+                        }.also { appContainer.bookRepository.trackReaderSave(readyState.bookRoot, it) }
+                        if (readerSettings.statisticsSyncEnabled) scheduleExport(readyState.entry)
+                    },
+                    onFlushBookmarkSaves = autoSyncExportController::flushSaves,
+                    syncProvider = syncSettings?.provider ?: SyncProvider.Gdrive,
                     onFlushAutoSyncExport = ::flushExport,
                     onForegroundAutoSyncImport = { importOnForeground(readyState.entry) },
                     contentLanguageProfile = state.contentLanguageProfile,
                     onClose = onClose,
                     modifier = Modifier.fillMaxSize(),
-                )
-                SnackbarHost(
-                    hostState = bookCoverSnackbarHostState,
-                    modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
         }
@@ -308,9 +370,31 @@ internal sealed interface ReaderRouteRenderState {
         val loadGeneration: Int = 0,
     ) : ReaderRouteRenderState
 
-    data class Error(
-        val message: String,
-    ) : ReaderRouteRenderState
+    data class Error(val cause: Throwable) : ReaderRouteRenderState
+}
+
+@Composable
+internal fun ReaderOpenFailurePage(
+    error: Throwable,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = stringResource(R.string.reader_open_failed).withErrorDetails(error),
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(onClick = onClose) {
+            Text(stringResource(R.string.action_close))
+        }
+    }
 }
 
 internal suspend fun ReaderRouteLoadState.activateProfileAndPrepareRender(
@@ -318,20 +402,29 @@ internal suspend fun ReaderRouteLoadState.activateProfileAndPrepareRender(
     clearLoadedProfile: () -> Unit,
     loadReaderSettings: suspend () -> ReaderSettings,
     loadGeneration: Int = 0,
+    beforeProfileActivation: () -> Unit = {},
 ): ReaderRouteRenderState =
     when (this) {
         is ReaderRouteLoadState.Ready -> {
-            val contentLanguageProfile = activateForBook(entry.metadata)
-            ReaderRouteRenderState.Ready(
-                loadState = this,
-                readerSettings = loadReaderSettings(),
-                contentLanguageProfile = contentLanguageProfile,
-                loadGeneration = loadGeneration,
-            )
+            try {
+                beforeProfileActivation()
+                val contentLanguageProfile = activateForBook(entry.metadata)
+                ReaderRouteRenderState.Ready(
+                    loadState = this,
+                    readerSettings = loadReaderSettings(),
+                    contentLanguageProfile = contentLanguageProfile,
+                    loadGeneration = loadGeneration,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                clearLoadedProfile()
+                ReaderRouteRenderState.Error(error)
+            }
         }
         is ReaderRouteLoadState.Error -> {
             clearLoadedProfile()
-            ReaderRouteRenderState.Error(message)
+            ReaderRouteRenderState.Error(cause)
         }
         ReaderRouteLoadState.Loading -> ReaderRouteRenderState.Loading
     }

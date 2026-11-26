@@ -4,8 +4,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.sasayaki.SasayakiSheetTab
+
+private const val AppearancePreviewDelayMs = 250L
+
+internal data class ReaderSearchHighlight(val chapterIndex: Int, val offset: Int, val length: Int)
 
 internal class ReaderWebViewStateHolder(
     initialSettings: ReaderSettings,
@@ -15,6 +23,9 @@ internal class ReaderWebViewStateHolder(
         private set
 
     var showAppearance by mutableStateOf(false)
+        private set
+
+    var showDisplaySettings by mutableStateOf(false)
         private set
 
     var showGoTo by mutableStateOf(false)
@@ -35,7 +46,7 @@ internal class ReaderWebViewStateHolder(
         private set
 
     val hasStatisticsBlockingSheet: Boolean
-        get() = showAppearance || showGoTo || showSasayaki || showStatistics
+        get() = showAppearance || showDisplaySettings || showGoTo || showSasayaki || showStatistics
 
     var showReaderMenu by mutableStateOf(false)
         private set
@@ -45,6 +56,7 @@ internal class ReaderWebViewStateHolder(
 
     var lookupPopups by mutableStateOf<List<LookupPopupItem>>(emptyList())
         private set
+    private val miningPopupIds = mutableSetOf<String>()
 
     var readerPosition by mutableStateOf(ReaderPositionState(initialPosition))
         private set
@@ -61,22 +73,27 @@ internal class ReaderWebViewStateHolder(
     var isWebViewRestoring by mutableStateOf(true)
         private set
 
+    var webViewGeneration by mutableStateOf(0)
+        private set
+
     var webViewRestoreEpoch by mutableStateOf(0)
         private set
 
-    var sasayakiWasPausedByLookup by mutableStateOf(false)
-        private set
+    val sasayakiLookupPause = ReaderLookupPauseState()
+    val ttsLookupPause = ReaderLookupPauseState()
 
-    fun syncSettings(settings: ReaderSettings) {
+    suspend fun syncSettings(settings: ReaderSettings) {
         val shouldReloadContent = effectiveSettings.readerContentReloadKey() != settings.readerContentReloadKey()
+        val safeAreaChanged = effectiveSettings.topSafeAreaDp != settings.topSafeAreaDp ||
+            effectiveSettings.bottomSafeAreaDp != settings.bottomSafeAreaDp
+        if (showAppearance && (shouldReloadContent || safeAreaChanged)) {
+            // The settings effect cancels this wait on the next edit and flushes on sheet dismissal.
+            delay(AppearancePreviewDelayMs)
+        }
         effectiveSettings = settings
         if (shouldReloadContent) {
             prepareReloadAtDisplayedPosition()
         }
-    }
-
-    fun applySettings(settings: ReaderSettings) {
-        syncSettings(settings)
     }
 
     fun showReaderMenu() {
@@ -108,7 +125,7 @@ internal class ReaderWebViewStateHolder(
     }
 
     fun handleBackNavigation(): Boolean {
-        if (focusMode) {
+        if (focusMode && !effectiveSettings.exitReaderOnFirstBack) {
             exitFocusMode()
             return false
         }
@@ -143,6 +160,15 @@ internal class ReaderWebViewStateHolder(
         showAppearance = false
     }
 
+    fun openDisplaySettingsFromMenu() {
+        showReaderMenu = false
+        showDisplaySettings = true
+    }
+
+    fun dismissDisplaySettings() {
+        showDisplaySettings = false
+    }
+
     fun openSasayakiFromMenu(initialTab: SasayakiSheetTab) {
         showReaderMenu = false
         if (!hasInitializedSasayakiTab) {
@@ -169,38 +195,29 @@ internal class ReaderWebViewStateHolder(
         showStatistics = false
     }
 
-    fun setLookupPopups(
-        popups: List<LookupPopupItem>,
-        resumeSasayakiAfterLookup: () -> Unit = {},
-    ) {
+    fun updateLookupPopups(popups: List<LookupPopupItem>) {
         lookupPopups = popups
-        if (popups.isEmpty() && sasayakiWasPausedByLookup) {
-            sasayakiWasPausedByLookup = false
-            resumeSasayakiAfterLookup()
+        if (popups.isEmpty()) {
+            sasayakiLookupPause.resume()
+            ttsLookupPause.resume()
         }
     }
 
-    fun markSasayakiPausedByLookup() {
-        sasayakiWasPausedByLookup = true
-    }
-
-    fun clearSasayakiPauseState() {
-        sasayakiWasPausedByLookup = false
-    }
-
-    fun shouldPauseSasayakiForLookup(
-        enabled: Boolean,
-        autoPause: Boolean,
-        isPlaying: Boolean,
-    ): Boolean {
-        if (enabled && autoPause && isPlaying) {
-            markSasayakiPausedByLookup()
-            return true
+    fun startLookupMining(
+        readerScope: CoroutineScope,
+        popupId: String,
+        onResult: (Boolean) -> Unit,
+        mine: suspend () -> Boolean,
+    ) {
+        if (!readerScope.isActive || !miningPopupIds.add(popupId)) return
+        readerScope.launch {
+            try {
+                val added = mine()
+                if (lookupPopups.any { it.id == popupId }) onResult(added)
+            } finally {
+                miningPopupIds.remove(popupId)
+            }
         }
-        if (!autoPause) {
-            clearSasayakiPauseState()
-        }
-        return false
     }
 
     fun recordDisplayedProgress(progress: Double): ReaderChapterPosition {
@@ -208,13 +225,11 @@ internal class ReaderWebViewStateHolder(
         return readerPosition.displayedPosition
     }
 
-    fun recordContinuousScrollProgress(progress: Double, restoreEpoch: Int): ReaderChapterPosition? {
+    fun recordContinuousScrollProgress(position: ReaderChapterPosition, restoreEpoch: Int): ReaderChapterPosition? {
         if (isWebViewRestoring || restoreEpoch != webViewRestoreEpoch) return null
-        return recordDisplayedProgress(progress)
+        readerPosition = readerPosition.copy(displayedPosition = position)
+        return position
     }
-
-    fun recordContinuousScrollDisplayProgress(progress: Double, restoreEpoch: Int): ReaderChapterPosition? =
-        recordContinuousScrollProgress(progress, restoreEpoch)
 
     fun canAcceptReaderNavigationInput(): Boolean =
         !isWebViewRestoring
@@ -230,7 +245,33 @@ internal class ReaderWebViewStateHolder(
         markWebViewRestoring()
     }
 
+    private var pendingSearchHighlight: ReaderSearchHighlight? = null
+
+    fun jumpToSearchResult(position: ReaderChapterPosition, offset: Int, length: Int): ReaderChapterPosition {
+        if (!isCurrentDisplayedTarget(position, null)) recordJumpOrigin()
+        readerPosition = readerPosition.jumpTo(position)
+        pendingSearchHighlight = ReaderSearchHighlight(position.index, offset, length)
+        // Even a result at the current position needs a fresh, token-guarded restore.
+        markWebViewRestoring()
+        return readerPosition.displayedPosition
+    }
+
+    fun takeSearchHighlight(chapterIndex: Int, restoreEpoch: Int): ReaderSearchHighlight? {
+        if (isWebViewRestoring || restoreEpoch != webViewRestoreEpoch) return null
+        val pending = pendingSearchHighlight ?: return null
+        if (pending.chapterIndex != chapterIndex) return null
+        pendingSearchHighlight = null
+        return pending
+    }
+
+    fun applySyncedBookmark(position: ReaderChapterPosition) {
+        pendingSearchHighlight = null
+        readerPosition = readerPosition.jumpTo(position)
+        markWebViewRestoring()
+    }
+
     fun jumpTo(position: ReaderChapterPosition, fragment: String? = null): ReaderChapterPosition {
+        pendingSearchHighlight = null
         if (isCurrentDisplayedTarget(position, fragment)) {
             return readerPosition.displayedPosition
         }
@@ -266,6 +307,18 @@ internal class ReaderWebViewStateHolder(
         }
     }
 
+    fun onRendererTerminated(event: ReaderRendererTermination): Boolean {
+        if (event.generation != webViewGeneration) return false
+        // An unfinished navigation still owns its fragment/target. Otherwise recover
+        // the latest accepted display position, including scrolls not yet persisted.
+        if (!isWebViewRestoring) {
+            readerPosition = readerPosition.prepareReloadAtDisplayedPosition()
+        }
+        webViewGeneration += 1
+        markWebViewRestoring()
+        return true
+    }
+
     fun markWebViewRestoring() {
         webViewRestoreEpoch += 1
         isWebViewRestoring = true
@@ -275,13 +328,18 @@ internal class ReaderWebViewStateHolder(
         isWebViewRestoring = false
     }
 
+    fun pageProgress(index: ReaderPageIndex?, currentPage: Int?): ReaderPageProgress? {
+        if (!effectiveSettings.usesPageCounts) return null
+        return index?.progress(readerPosition.displayedPosition, currentPage)
+    }
+
     fun goToNextChapter(lastIndex: Int): ReaderChapterPosition? {
-        val next = readerPosition.loadPosition.nextOrNull(lastIndex) ?: return null
+        val next = readerPosition.displayedPosition.nextOrNull(lastIndex) ?: return null
         return jumpTo(next)
     }
 
     fun goToPreviousChapter(): ReaderChapterPosition? {
-        val previous = readerPosition.loadPosition.previousOrNull() ?: return null
+        val previous = readerPosition.displayedPosition.previousOrNull() ?: return null
         return jumpTo(previous)
     }
 
@@ -289,10 +347,10 @@ internal class ReaderWebViewStateHolder(
         if (size == webViewViewportSize) return false
         val resizedExistingViewport = webViewViewportSize != IntSize.Zero
         if (resizedExistingViewport) {
-            setLookupPopups(emptyList())
             prepareReloadAtDisplayedPosition()
         }
         webViewViewportSize = size
+        if (resizedExistingViewport) updateLookupPopups(emptyList())
         return resizedExistingViewport
     }
 
@@ -308,13 +366,15 @@ internal class ReaderWebViewStateHolder(
 internal data class ReaderContentReloadKey(
     val verticalWriting: Boolean,
     val selectedFont: String,
+    val selectedFontFamilyId: String?,
+    val selectedFontVariantId: String?,
     val fontSize: Int,
-    val hideFurigana: Boolean,
+    val furiganaMode: FuriganaMode,
     val viewMode: ReaderViewMode,
-    val visualNovelScreenMode: VisualNovelScreenMode,
-    val visualNovelSentencesPerScreen: Int,
-    val visualNovelPreserveDialogueBubbles: Boolean,
-    val visualNovelMergeCrossScreenSasayakiCues: Boolean,
+    val paragraphMode: Boolean,
+    val paragraphEInkMode: Boolean,
+    val maxSentencesPerPage: Int,
+    val splitDialogue: Boolean,
     val horizontalPadding: Int,
     val verticalPadding: Int,
     val avoidPageBreak: Boolean,
@@ -329,13 +389,15 @@ internal fun ReaderSettings.readerContentReloadKey(): ReaderContentReloadKey =
     ReaderContentReloadKey(
         verticalWriting = verticalWriting,
         selectedFont = selectedFont,
+        selectedFontFamilyId = selectedFontFamilyId,
+        selectedFontVariantId = selectedFontVariantId,
         fontSize = fontSize,
-        hideFurigana = hideFurigana,
+        furiganaMode = furiganaMode,
         viewMode = viewMode,
-        visualNovelScreenMode = visualNovelScreenMode,
-        visualNovelSentencesPerScreen = visualNovelSentencesPerScreen.coerceIn(1, 12),
-        visualNovelPreserveDialogueBubbles = visualNovelPreserveDialogueBubbles,
-        visualNovelMergeCrossScreenSasayakiCues = visualNovelMergeCrossScreenSasayakiCues,
+        paragraphMode = paragraphMode,
+        paragraphEInkMode = viewMode == ReaderViewMode.Paginated && paragraphMode && eInkMode,
+        maxSentencesPerPage = maxSentencesPerPage.coerceIn(0, 10),
+        splitDialogue = splitDialogue,
         horizontalPadding = horizontalPadding,
         verticalPadding = verticalPadding,
         avoidPageBreak = avoidPageBreak,
@@ -345,3 +407,5 @@ internal fun ReaderSettings.readerContentReloadKey(): ReaderContentReloadKey =
         characterSpacing = characterSpacing,
         paragraphSpacing = paragraphSpacing,
     )
+
+internal data class ReaderRendererTermination(val generation: Int)

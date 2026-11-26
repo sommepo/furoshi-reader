@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.reader
 
+import moe.antimony.hoshi.ui.theme.hoshiSurfaces
+import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,24 +25,29 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import moe.antimony.hoshi.LocalHoshiUiDependencies
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.settings.SettingsLoadState
+import moe.antimony.hoshi.features.settings.combineSettingsLoadStates
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
-import moe.antimony.hoshi.features.settings.collectAsLoadedSettings
+import moe.antimony.hoshi.features.settings.rememberSettingsLoader
 
 @Composable
 fun ReaderBehaviorScreen(
-    settings: ReaderSettings,
-    onSettingsChange: (ReaderSettings) -> Unit,
+    settings: SettingsLoadState<ReaderSettings>,
+    onRetrySettings: () -> Unit,
+    onSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val appContainer = LocalHoshiUiDependencies.current
-    val updateSettings = appContainer.updateSettingsRepository.settings.collectAsLoadedSettings()
+    val updateSettingsLoader = appContainer.updateSettingsRepository.settings.rememberSettingsLoader()
     val scope = rememberCoroutineScope()
     SettingsDetailScaffold(
+        state = combineSettingsLoadStates(settings, updateSettingsLoader.state) { reader, update -> reader to update },
+        onRetry = { onRetrySettings(); updateSettingsLoader.retry() },
         title = stringResource(R.string.settings_behavior),
         onClose = onClose,
         modifier = modifier,
-    ) { innerPadding ->
+    ) { innerPadding, (settings, loadedUpdateSettings) ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -48,13 +55,20 @@ fun ReaderBehaviorScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         ) {
             item {
-                val loadedUpdateSettings = updateSettings ?: return@item
                 BehaviorSettingsCard {
                     BehaviorSwitchRow(
                         label = stringResource(ReaderBehaviorRow.VolumeKeysTurnPages.labelRes),
                         checked = settings.volumeKeysTurnPages,
                         onCheckedChange = {
-                            onSettingsChange(settings.copy(volumeKeysTurnPages = it))
+                            onSettingsChange { current -> current.copy(volumeKeysTurnPages = it) }
+                        },
+                    )
+                    BehaviorDivider()
+                    BehaviorSwitchRow(
+                        label = stringResource(ReaderBehaviorRow.VolumeKeysNavigatePopupTerms.labelRes),
+                        checked = settings.volumeKeysNavigatePopupTerms,
+                        onCheckedChange = {
+                            onSettingsChange { current -> current.copy(volumeKeysNavigatePopupTerms = it) }
                         },
                     )
                     readerBehaviorSasayakiRows().forEach { labelRes ->
@@ -63,7 +77,7 @@ fun ReaderBehaviorScreen(
                             label = stringResource(labelRes),
                             checked = settings.volumeKeysSeekSasayaki,
                             onCheckedChange = {
-                                onSettingsChange(settings.copy(volumeKeysSeekSasayaki = it))
+                                onSettingsChange { current -> current.copy(volumeKeysSeekSasayaki = it) }
                             },
                         )
                     }
@@ -72,7 +86,15 @@ fun ReaderBehaviorScreen(
                         label = stringResource(ReaderBehaviorRow.ReverseVolumeKeyDirection.labelRes),
                         checked = settings.reverseVolumeKeyDirection,
                         onCheckedChange = {
-                            onSettingsChange(settings.copy(reverseVolumeKeyDirection = it))
+                            onSettingsChange { current -> current.copy(reverseVolumeKeyDirection = it) }
+                        },
+                    )
+                    BehaviorDivider()
+                    BehaviorSwitchRow(
+                        label = stringResource(ReaderBehaviorRow.ExitReaderOnFirstBack.labelRes),
+                        checked = settings.exitReaderOnFirstBack,
+                        onCheckedChange = {
+                            onSettingsChange { current -> current.copy(exitReaderOnFirstBack = it) }
                         },
                     )
                     BehaviorDivider()
@@ -80,7 +102,7 @@ fun ReaderBehaviorScreen(
                         label = stringResource(ReaderBehaviorRow.KeepScreenOn.labelRes),
                         checked = settings.keepScreenOnWhileReading,
                         onCheckedChange = {
-                            onSettingsChange(settings.copy(keepScreenOnWhileReading = it))
+                            onSettingsChange { current -> current.copy(keepScreenOnWhileReading = it) }
                         },
                     )
                     BehaviorDivider()
@@ -88,7 +110,7 @@ fun ReaderBehaviorScreen(
                         label = stringResource(ReaderBehaviorRow.LockCurrentOrientation.labelRes),
                         checked = settings.lockCurrentOrientation,
                         onCheckedChange = {
-                            onSettingsChange(settings.copy(lockCurrentOrientation = it))
+                            onSettingsChange { current -> current.copy(lockCurrentOrientation = it) }
                         },
                     )
                     BehaviorDivider()
@@ -96,7 +118,7 @@ fun ReaderBehaviorScreen(
                         label = stringResource(ReaderBehaviorRow.OpenLastReadBookOnLaunch.labelRes),
                         checked = settings.openLastReadBookOnLaunch,
                         onCheckedChange = {
-                            onSettingsChange(settings.copy(openLastReadBookOnLaunch = it))
+                            onSettingsChange { current -> current.copy(openLastReadBookOnLaunch = it) }
                         },
                     )
                     BehaviorDivider()
@@ -130,8 +152,10 @@ internal fun readerBehaviorRows(): List<Int> = ReaderBehaviorRow.entries.map { i
 
 private enum class ReaderBehaviorRow(val labelRes: Int) {
     VolumeKeysTurnPages(R.string.reader_behavior_volume_keys_turn_pages),
+    VolumeKeysNavigatePopupTerms(R.string.reader_behavior_volume_keys_navigate_popup_terms),
     VolumeKeysSeekSasayaki(R.string.reader_behavior_volume_keys_seek_sasayaki),
     ReverseVolumeKeyDirection(R.string.reader_behavior_reverse_volume_key_direction),
+    ExitReaderOnFirstBack(R.string.reader_behavior_exit_reader_on_first_back),
     KeepScreenOn(R.string.reader_behavior_keep_screen_on),
     LockCurrentOrientation(R.string.reader_behavior_lock_current_orientation),
     OpenLastReadBookOnLaunch(R.string.reader_behavior_open_last_read_book_on_launch),
@@ -143,8 +167,8 @@ private fun BehaviorSettingsCard(content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = hoshiSurfaces.group,
+        border = hoshiContainerBorder(),
         tonalElevation = 0.dp,
     ) {
         Column(content = { content() })
@@ -158,7 +182,7 @@ private fun BehaviorSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     ListItem(
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = ListItemDefaults.colors(containerColor = hoshiSurfaces.group),
         headlineContent = {
             Text(
                 text = label,
