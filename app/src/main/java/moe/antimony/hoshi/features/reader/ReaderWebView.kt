@@ -2433,6 +2433,7 @@ fun ReaderWebView(
                             onClearLookupPopup = ::closeLookupPopupsAndSelection,
                             onReaderTapOutside = ::handleReaderTapOutside,
                             onSasayakiVnBlankTap = ::handleSasayakiVnBlankTap,
+                            isSasayakiWaitingForContinue = sasayakiScreenBoundControls && sasayakiPlayer?.isWaitingForContinue == true,
                             onSasayakiVnAdvanceScreen = ::advanceVisibleVnScreenAndPlay,
                             onReplayAudio = if (ttsAvailable || sasayakiPlayer?.hasAudio == true) {
                                 {
@@ -2463,14 +2464,7 @@ fun ReaderWebView(
                                     chapterIndex = readerPosition.loadPosition.index,
                                 )
                             },
-                            modifier = if (effectiveSettings.viewMode == ReaderViewMode.Paginated && effectiveSettings.paragraphMode && maxWidth >= 600.dp) {
-                                Modifier
-                                    .align(Alignment.Center)
-                                    .widthIn(max = 580.dp)
-                                    .fillMaxSize()
-                            } else {
-                                Modifier.fillMaxSize()
-                            },
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }

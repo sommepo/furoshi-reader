@@ -482,102 +482,76 @@ internal fun BoxScope.ReaderBottomChrome(
                 .padding(start = metrics.horizontalPaddingDp.dp, bottom = metrics.menuBottomOffsetDp.dp),
         )
     }
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(bottomChromeHeight)
-            .padding(
-                start = metrics.horizontalPaddingDp.dp,
-                end = metrics.horizontalPaddingDp.dp,
-            ),
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 8.dp)
-                .height(controlsHeight)
-                .fillMaxWidth(),
-        ) {
-            if (layout.bottomCenterLineCount > 0) {
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .readerChromeShadow(
-                            elevationDp = colors.bubbleShadowElevationDp,
-                            shadowColor = Color(colors.bubbleShadowColor),
-                            shape = RoundedCornerShape(bubbleMetrics.cornerRadiusDp.dp),
-                        )
-                        .readerChromeOutline(
-                            outlineColor = Color(colors.bubbleOutline),
-                            shape = RoundedCornerShape(bubbleMetrics.cornerRadiusDp.dp),
-                        )
-                        .readerChromeInnerShadow(
-                            shadowColor = Color(colors.bubbleInnerShadowColor),
-                            shape = RoundedCornerShape(bubbleMetrics.cornerRadiusDp.dp),
-                        ),
-                    shape = RoundedCornerShape(bubbleMetrics.cornerRadiusDp.dp),
-                    color = Color(colors.menuContainer),
-                    border = BorderStroke(readerBubbleBorderWidthDp(colors).dp, Color(colors.menuBorder)),
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(
-                            horizontal = bubbleMetrics.horizontalPaddingDp.dp,
-                            vertical = bubbleMetrics.verticalPaddingDp.dp,
-                        ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        if (layout.showStatisticsInBottomBar) {
-                            Text(
-                                text = state.statisticsText(settings, progressDisplay),
-                                color = Color(colors.infoText),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                            )
-                        }
-                        if (layout.showProgressInBottomBar) {
-                            Text(
-                                text = state.progressText(settings, progressDisplay),
-                                color = Color(colors.infoText),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 2,
-                                softWrap = false,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+        if (layout.bottomCenterLineCount > 0) {
+            Box(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(bottomChromeHeight)
+                    .padding(
+                        start = metrics.horizontalPaddingDp.dp,
+                        end = metrics.horizontalPaddingDp.dp,
+                    ),
             ) {
-                if (settings.showReaderBackButton) {
-                    ReaderGlassButton(colors = colors, metrics = metrics, onClick = onClose) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            modifier = Modifier.size(metrics.primaryIconSizeDp.dp),
-                            tint = Color(colors.buttonContent),
-                        )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp)
+                        .height(controlsHeight)
+                        .fillMaxWidth(),
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .readerChromeShadow(
+                                elevationDp = colors.bubbleShadowElevationDp,
+                                shadowColor = Color(colors.bubbleShadowColor),
+                                shape = RoundedCornerShape(bubbleMetrics.cornerRadiusDp.dp),
+                            )
+                            .readerChromeOutline(
+                                outlineColor = Color(colors.bubbleOutline),
+                                shape = RoundedCornerShape(bubbleMetrics.cornerRadiusDp.dp),
+                            )
+                            .readerChromeInnerShadow(
+                                shadowColor = Color(colors.bubbleInnerShadowColor),
+                                shape = RoundedCornerShape(bubbleMetrics.cornerRadiusDp.dp),
+                            ),
+                        shape = RoundedCornerShape(bubbleMetrics.cornerRadiusDp.dp),
+                        color = Color(colors.menuContainer),
+                        border = BorderStroke(readerBubbleBorderWidthDp(colors).dp, Color(colors.menuBorder)),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(
+                                horizontal = bubbleMetrics.horizontalPaddingDp.dp,
+                                vertical = bubbleMetrics.verticalPaddingDp.dp,
+                            ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            if (layout.showStatisticsInBottomBar) {
+                                Text(
+                                    text = state.statisticsText(settings, progressDisplay),
+                                    color = Color(colors.infoText),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                            if (layout.showProgressInBottomBar) {
+                                Text(
+                                    text = state.progressText(settings, progressDisplay),
+                                    color = Color(colors.infoText),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 2,
+                                    softWrap = false,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
                     }
-                }
-                Spacer(Modifier.weight(1f))
-                ReaderGlassButton(colors = colors, metrics = metrics, onClick = onMenu) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = stringResource(R.string.reader_menu),
-                        modifier = Modifier.size(metrics.secondaryIconSizeDp.dp),
-                        tint = Color(colors.buttonContent),
-                    )
                 }
             }
         }
-    }
 }
 
 @Composable
@@ -617,11 +591,13 @@ internal fun ReaderBottomSafeProgress(
             .fillMaxWidth()
             .height(dockHeightDp.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(onClick = onTapSafeArea),
-        )
+        if (!sasayakiPlaybackControls.visible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(onClick = onTapSafeArea),
+            )
+        }
         if (sasayakiPlaybackControls.visible) {
             val buttonSize = sasayakiPlaybackControls.rowHeightDp.coerceIn(48, 64)
             val playButtonSize = (buttonSize + 6).coerceAtMost(68)

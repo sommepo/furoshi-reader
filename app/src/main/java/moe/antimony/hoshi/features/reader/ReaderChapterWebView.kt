@@ -105,6 +105,7 @@ internal fun ChapterWebView(
     onClearLookupPopup: () -> Unit,
     onReaderTapOutside: () -> Unit,
     onSasayakiVnBlankTap: () -> SasayakiVnBlankTapResult = { SasayakiVnBlankTapResult.Ignored },
+    isSasayakiWaitingForContinue: Boolean = false,
     onSasayakiVnAdvanceScreen: () -> Unit = {},
     onReplayAudio: (() -> Unit)? = null,
     onReaderInteraction: () -> Unit,
@@ -135,6 +136,7 @@ internal fun ChapterWebView(
     val currentOnClearLookupPopup = rememberUpdatedState(onClearLookupPopup)
     val currentOnReaderTapOutside = rememberUpdatedState(onReaderTapOutside)
     val currentOnSasayakiVnBlankTap = rememberUpdatedState(onSasayakiVnBlankTap)
+    val currentIsSasayakiWaitingForContinue = rememberUpdatedState(isSasayakiWaitingForContinue)
     val currentOnSasayakiVnAdvanceScreen = rememberUpdatedState(onSasayakiVnAdvanceScreen)
     val currentOnReplayAudio = rememberUpdatedState(onReplayAudio)
     val backZoneDoubleTapTracker = remember { ReaderBackZoneDoubleTapTracker() }
@@ -437,7 +439,7 @@ internal fun ChapterWebView(
                                             return@selectAt
                                         }
                                         backZoneDoubleTapTracker.reset()
-                                        if (currentOnSasayakiVnBlankTap.value() == SasayakiVnBlankTapResult.AdvanceScreen) {
+                                        if (currentIsSasayakiWaitingForContinue.value) {
                                             currentOnSasayakiVnAdvanceScreen.value()
                                         } else {
                                             currentOnNavigatePage.value(ReaderNavigationDirection.Forward)
