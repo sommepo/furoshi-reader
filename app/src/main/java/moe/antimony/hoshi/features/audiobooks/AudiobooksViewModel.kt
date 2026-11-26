@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.audiobooks
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.time.LocalDate
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -25,6 +26,10 @@ data class AudiobooksUiState(
     val expandedBookIds: Set<String> = emptySet(),
     val studyListUrl: String = "",
     val today: AudiobooksTodayState = AudiobooksTodayState.Unset,
+    val listenedKeys: Set<String> = emptySet(),
+    val scheduleDays: Map<LocalDate, GrammarDaySummary> = emptyMap(),
+    val selectedDate: LocalDate = LocalDate.now(),
+    val totalToListen: Int = 0,
     val dialogueLibraryUrl: String = "",
     val dialogueLibrary: DialogueLibraryState = DialogueLibraryState.Idle(),
 ) {
@@ -87,6 +92,7 @@ internal class AudiobooksViewModel internal constructor(
     private var searchJob: Job? = null
     private var todayJob: Job? = null
     private var todayIds: List<String>? = null
+    private var scheduleSnapshot: StudyScheduleSnapshot? = null
     private var dialogueJob: Job? = null
 
     init {
@@ -100,7 +106,14 @@ internal class AudiobooksViewModel internal constructor(
             studyList.url.distinctUntilChanged().collect { url ->
                 _uiState.update { it.copy(studyListUrl = url) }
                 todayIds = null
+                scheduleSnapshot = null
                 loadToday()
+            }
+        }
+        scope.launch {
+            studyList.listenedChapterKeys.distinctUntilChanged().collect { listened ->
+                _uiState.update { it.copy(listenedKeys = listened) }
+                showToday()
             }
         }
     }
@@ -175,27 +188,34 @@ internal class AudiobooksViewModel internal constructor(
         scope.launch { studyList.setUrl(url) }
     }
 
-    /** Fetches today's IDs again; the chapters shown meanwhile stay until the answer arrives. */
+    /** Fetches today's IDs and study history; chapters shown meanwhile stay until the answer arrives. */
     private fun loadToday() {
         todayJob?.cancel()
         val url = _uiState.value.studyListUrl
         if (url.isBlank()) {
-            _uiState.update { it.copy(today = AudiobooksTodayState.Unset) }
+            _uiState.update {
+                it.copy(
+                    today = AudiobooksTodayState.Unset,
+                    scheduleDays = emptyMap(),
+                    totalToListen = 0,
+                )
+            }
             return
         }
         if (todayIds == null) {
             _uiState.update { it.copy(today = AudiobooksTodayState.Loading) }
         }
         todayJob = scope.launch {
-            val ids = try {
-                studyList.loadToday(url)
+            val snapshot = try {
+                studyList.loadSchedule(url)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
                 null
             }
-            if (ids != null) {
-                todayIds = ids
+            if (snapshot != null) {
+                scheduleSnapshot = snapshot
+                todayIds = snapshot.todayIds
                 showToday()
             } else if (todayIds == null) {
                 _uiState.update { it.copy(today = AudiobooksTodayState.Failed) }
@@ -205,9 +225,62 @@ internal class AudiobooksViewModel internal constructor(
 
     private fun showToday() {
         val ids = todayIds ?: return
+        val snapshot = scheduleSnapshot
         _uiState.update { state ->
-            state.copy(today = AudiobooksTodayState.Loaded(studyListChapters(state.books, ids)))
+            val listened = state.listenedKeys
+            val daySummaries = buildMap {
+                snapshot?.days?.forEach { (date, record) ->
+                    val chapters = studyListChapters(state.books, record.ids)
+                    val listenedCount = chapters.chapters.count { audiobookChapterListenKey(it) in listened }
+                    put(
+                        date,
+                        GrammarDaySummary(
+                            date = date,
+                            record = record,
+                            chapters = chapters,
+                            listenedCount = listenedCount,
+                            status = grammarDayListeningStatus(chapters, listened),
+                        ),
+                    )
+                }
+            }
+            val uniqueUnlistened = daySummaries.values
+                .flatMap { it.chapters.chapters }
+                .distinctBy { audiobookChapterListenKey(it) }
+                .count { audiobookChapterListenKey(it) !in listened }
+            state.copy(
+                today = AudiobooksTodayState.Loaded(studyListChapters(state.books, ids)),
+                scheduleDays = daySummaries,
+                totalToListen = uniqueUnlistened,
+            )
         }
+    }
+
+    fun onSelectDate(date: LocalDate) {
+        _uiState.update { it.copy(selectedDate = date) }
+    }
+
+    fun onMarkChapterListened(result: AudiobookSearchResult) {
+        scope.launch { studyList.markChapterListened(audiobookChapterListenKey(result)) }
+    }
+
+    fun onToggleChapterListened(result: AudiobookSearchResult) {
+        scope.launch { studyList.toggleChapterListened(audiobookChapterListenKey(result)) }
+    }
+
+    fun unlistenedQueueForDay(date: LocalDate): List<AudiobookSearchResult> {
+        val state = _uiState.value
+        val summary = state.scheduleDays[date] ?: return emptyList()
+        return summary.chapters.chapters.filter { audiobookChapterListenKey(it) !in state.listenedKeys }
+    }
+
+    fun unlistenedQueueAll(): List<AudiobookSearchResult> {
+        val state = _uiState.value
+        return state.scheduleDays.entries
+            .sortedByDescending { it.key }
+            .flatMap { it.value.chapters.chapters }
+            .distinctBy { audiobookChapterListenKey(it) }
+            .filter { audiobookChapterListenKey(it) !in state.listenedKeys }
     }
 
     fun onQueryChange(query: String) {

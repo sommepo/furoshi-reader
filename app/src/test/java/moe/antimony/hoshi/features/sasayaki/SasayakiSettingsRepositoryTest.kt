@@ -41,7 +41,7 @@ class SasayakiSettingsRepositoryTest {
                 settings,
             )
             assertEquals(1f, settings.imageHoldSeconds, 0f)
-            assertFalse(settings.showReaderRestartSentenceButton)
+            assertTrue(settings.showReaderRestartSentenceButton)
         }
     }
 

@@ -134,7 +134,13 @@ fun AppShell(
     var dictionaryFocusRequestKey by rememberSaveable { mutableIntStateOf(0) }
     val sasayakiSettingsLoader = sasayakiSettingsRepository.settings.rememberSettingsLoader()
     val currentSasayakiSettingsLoader by rememberUpdatedState(sasayakiSettingsLoader)
-    val visibleMainTabs = MainTab.entries
+    val visibleMainTabs = listOf(
+        MainTab.Books,
+        MainTab.Grammar,
+        MainTab.Dictionary,
+        MainTab.Statistics,
+        MainTab.Settings,
+    )
 
     fun updateSasayakiSettings(update: (SasayakiSettings) -> SasayakiSettings) {
         scope.launch {
@@ -211,7 +217,22 @@ fun AppShell(
         if (readerBookmarkRefreshState.consumeDirty()) {
             bookshelfRefreshKey += 1
         }
+        val nextQueued = if (selectedTab == MainTab.Grammar) {
+            moe.antimony.hoshi.features.audiobooks.GrammarAudioQueue.popNext()
+        } else {
+            null
+        }
         selectedBackStack().popAppRoute(onReaderRouteRemoved = ::clearLoadedReaderProfile)
+        if (nextQueued != null) {
+            grammarBackStack.add(
+                AppRoute.ReaderRoute(
+                    bookId = nextQueued.bookId,
+                    startCharacter = nextQueued.startCharacter,
+                    audiobook = true,
+                    autoplay = true,
+                ),
+            )
+        }
     }
 
     fun openSettingsDetail(section: SettingsDetailSection) {
@@ -243,8 +264,13 @@ fun AppShell(
         // Only one reader owns the Sasayaki playback session, so the Books stack gives its reader up.
         statisticsBackStack.removeReaderRoutes(onReaderRouteRemoved = ::clearLoadedReaderProfile)
         booksBackStack.removeReaderRoutes(onReaderRouteRemoved = ::clearLoadedReaderProfile)
-        selectedTab = MainTab.Audiobooks
-        audiobooksBackStack.openAudiobookReaderRoute(
+        audiobooksBackStack.removeReaderRoutes(onReaderRouteRemoved = ::clearLoadedReaderProfile)
+        selectedTab = MainTab.Grammar
+        grammarBackStack.replaceWithTopLevelRoute(
+            route = AppRoute.GrammarRoute,
+            onReaderRouteRemoved = ::clearLoadedReaderProfile,
+        )
+        grammarBackStack.add(
             AppRoute.ReaderRoute(
                 bookId = request.bookId,
                 startCharacter = request.startCharacter,
@@ -614,16 +640,12 @@ private fun TopLevelRouteContent(
             layoutSpec = layoutSpec,
             modifier = Modifier.fillMaxSize(),
         )
-        MainTab.Audiobooks -> AudiobooksView(
+        MainTab.Audiobooks,
+        MainTab.Grammar,
+        -> AudiobooksView(
             layoutSpec = layoutSpec,
             onOpen = onOpenAudiobook,
             onOpenGrammarCard = onOpenGrammarCard,
-            modifier = Modifier.fillMaxSize(),
-        )
-        MainTab.Grammar -> GrammarView(
-            cardRequest = grammarCardRequest,
-            onCardRequestConsumed = onGrammarCardRequestConsumed,
-            onOpenAudiobook = onOpenAudiobook,
             modifier = Modifier.fillMaxSize(),
         )
         MainTab.Dictionary -> DictionarySearchView(

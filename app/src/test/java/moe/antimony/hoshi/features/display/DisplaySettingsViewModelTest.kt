@@ -136,6 +136,7 @@ class DisplaySettingsViewModelTest {
     fun eInkBrightnessChangesLeaveReadingPalettesAndAccentIntact() = runTest {
         val original = AppDisplaySettings(
             autoSwitch = false,
+            eInkMode = false,
             lightPalette = DisplayPaletteSelection(DisplayPalettePreset.Sepia),
             accentSource = DisplayAccentSource.Custom,
             accentSeed = 0xFF00796B,

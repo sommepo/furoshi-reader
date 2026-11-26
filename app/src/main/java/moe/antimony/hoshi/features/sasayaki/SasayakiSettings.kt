@@ -50,7 +50,7 @@ data class SasayakiSettings(
     val bottomPlaybackControlScale: Float = SasayakiBottomPlaybackControlDefaultScale,
     val readerSkipButtonAction: SasayakiReaderSkipButtonAction = SasayakiReaderSkipButtonAction.Cue,
     val reverseVerticalReaderSkipButtons: Boolean = false,
-    val showReaderRestartSentenceButton: Boolean = false,
+    val showReaderRestartSentenceButton: Boolean = true,
     val copyAudiobookToPrivateStorage: Boolean = false,
     val pageAdvance: Boolean = false,
     val autoScroll: Boolean = true,

@@ -106,6 +106,7 @@ internal fun ChapterWebView(
     onReaderTapOutside: () -> Unit,
     onSasayakiVnBlankTap: () -> SasayakiVnBlankTapResult = { SasayakiVnBlankTapResult.Ignored },
     onSasayakiVnAdvanceScreen: () -> Unit = {},
+    onReplayAudio: (() -> Unit)? = null,
     onReaderInteraction: () -> Unit,
     onReaderInput: () -> Unit = {},
     onImageTapped: (String) -> Unit,
@@ -135,6 +136,8 @@ internal fun ChapterWebView(
     val currentOnReaderTapOutside = rememberUpdatedState(onReaderTapOutside)
     val currentOnSasayakiVnBlankTap = rememberUpdatedState(onSasayakiVnBlankTap)
     val currentOnSasayakiVnAdvanceScreen = rememberUpdatedState(onSasayakiVnAdvanceScreen)
+    val currentOnReplayAudio = rememberUpdatedState(onReplayAudio)
+    val backZoneDoubleTapTracker = remember { ReaderBackZoneDoubleTapTracker() }
     val currentOnReaderInput = rememberUpdatedState(onReaderInput)
     val currentOnReaderInteraction = rememberUpdatedState(onReaderInteraction)
     val currentOnImageTapped = rememberUpdatedState(onImageTapped)
@@ -411,6 +414,37 @@ internal fun ChapterWebView(
 
                             override fun onTap(x: Float, y: Float) {
                                 selectAt(x, y) {
+                                    if (currentReaderPopupFrames.value.isNotEmpty()) {
+                                        backZoneDoubleTapTracker.reset()
+                                        currentOnReaderTapOutside.value()
+                                        return@selectAt
+                                    }
+                                    val zone = readerSideTapZone(x, webView.width.toFloat())
+                                    val tapDirection = readerTapNavigationDirection(
+                                        zone = zone,
+                                        isVerticalWriting = readerSettings.verticalWriting,
+                                    )
+                                    if (tapDirection != null) {
+                                        currentOnReaderInteraction.value()
+                                        currentOnClearLookupPopup.value()
+                                        if (tapDirection == ReaderNavigationDirection.Backward) {
+                                            val replay = currentOnReplayAudio.value
+                                            if (replay != null && backZoneDoubleTapTracker.recordBackTap(android.os.SystemClock.uptimeMillis())) {
+                                                replay()
+                                                return@selectAt
+                                            }
+                                            currentOnNavigatePage.value(ReaderNavigationDirection.Backward)
+                                            return@selectAt
+                                        }
+                                        backZoneDoubleTapTracker.reset()
+                                        if (currentOnSasayakiVnBlankTap.value() == SasayakiVnBlankTapResult.AdvanceScreen) {
+                                            currentOnSasayakiVnAdvanceScreen.value()
+                                        } else {
+                                            currentOnNavigatePage.value(ReaderNavigationDirection.Forward)
+                                        }
+                                        return@selectAt
+                                    }
+                                    backZoneDoubleTapTracker.reset()
                                     when (currentOnSasayakiVnBlankTap.value()) {
                                         SasayakiVnBlankTapResult.AdvanceScreen -> {
                                             currentOnReaderInteraction.value()

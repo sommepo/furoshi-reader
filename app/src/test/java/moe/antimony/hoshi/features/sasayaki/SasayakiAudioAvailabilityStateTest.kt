@@ -35,7 +35,10 @@ class SasayakiAudioAvailabilityStateTest {
         state.markRestoreFailed(IllegalStateException("player not ready"), keepHasAudio = true)
 
         assertTrue(state.hasAudio)
-        assertEquals(UiText.Literal("player not ready"), state.errorMessage)
+        assertEquals(
+            UiText.Joined(listOf(UiText.Resource(R.string.sasayaki_import_audiobook_failed), UiText.Literal("player not ready"))),
+            state.errorMessage,
+        )
     }
 
     @Test

@@ -103,7 +103,35 @@ internal fun AudiobooksView(
         onStudyListUrlChange = viewModel::onStudyListUrlChange,
         onDialogueLibraryUrlChange = viewModel::onDialogueLibraryUrlChange,
         onDownloadDialogues = viewModel::onDownloadDialogues,
-        onOpen = onOpen,
+        onSelectDate = viewModel::onSelectDate,
+        onToggleListened = viewModel::onToggleChapterListened,
+        onPlayUnlistenedQueue = {
+            val items = viewModel.unlistenedQueueAll()
+            val requests = items.map { AudiobookOpenRequest(it.bookId, it.chapter.startCharacter) }
+            val first = GrammarAudioQueue.start(requests)
+            if (first != null) {
+                items.firstOrNull()?.let(viewModel::onMarkChapterListened)
+                onOpen(first)
+            }
+        },
+        onPlayDayUnlistened = { date ->
+            val items = viewModel.unlistenedQueueForDay(date)
+            val requests = items.map { AudiobookOpenRequest(it.bookId, it.chapter.startCharacter) }
+            val first = GrammarAudioQueue.start(requests)
+            if (first != null) {
+                items.firstOrNull()?.let(viewModel::onMarkChapterListened)
+                onOpen(first)
+            }
+        },
+        onOpenChapter = { result ->
+            GrammarAudioQueue.clear()
+            viewModel.onMarkChapterListened(result)
+            onOpen(AudiobookOpenRequest(result.bookId, result.chapter.startCharacter))
+        },
+        onOpen = { request ->
+            GrammarAudioQueue.clear()
+            onOpen(request)
+        },
         onOpenGrammarCard = onOpenGrammarCard,
         modifier = modifier,
     )
@@ -118,6 +146,11 @@ internal fun AudiobooksContent(
     onStudyListUrlChange: (String) -> Unit,
     onDialogueLibraryUrlChange: (String) -> Unit,
     onDownloadDialogues: () -> Unit,
+    onSelectDate: (java.time.LocalDate) -> Unit = {},
+    onToggleListened: (AudiobookSearchResult) -> Unit = {},
+    onPlayUnlistenedQueue: () -> Unit = {},
+    onPlayDayUnlistened: (java.time.LocalDate) -> Unit = {},
+    onOpenChapter: (AudiobookSearchResult) -> Unit = {},
     onOpen: (AudiobookOpenRequest) -> Unit,
     onOpenGrammarCard: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -203,6 +236,26 @@ internal fun AudiobooksContent(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
+                    if (uiState.scheduleDays.isNotEmpty()) {
+                        item(key = "grammar-heatmap") {
+                            GrammarHeatmapCard(
+                                today = java.time.LocalDate.now(),
+                                daysByDate = uiState.scheduleDays,
+                                listenedKeys = uiState.listenedKeys,
+                                selectedDate = uiState.selectedDate,
+                                totalToListen = uiState.totalToListen,
+                                onSelectDate = onSelectDate,
+                                onPlayUnlistenedQueue = onPlayUnlistenedQueue,
+                                onPlayDayUnlistened = onPlayDayUnlistened,
+                                onOpenChapter = onOpenChapter,
+                                onToggleListened = onToggleListened,
+                                modifier = Modifier.padding(
+                                    horizontal = layoutSpec.pageHorizontalPaddingDp.dp,
+                                    vertical = 8.dp,
+                                ),
+                            )
+                        }
+                    }
                     item(key = "today") {
                         AudiobooksTodayHeader(
                             today = uiState.today,

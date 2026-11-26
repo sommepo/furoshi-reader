@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Hoshi Reader</string>
+    <string name="app_name">Furoshi Reader</string>
     <string name="process_text_lookup_label">Hoshi Lookup</string>
     <string name="action_ok">OK</string>
     <string name="action_cancel">Cancel</string>
@@ -86,6 +86,16 @@
         <item quantity="other">%1$d chapters</item>
     </plurals>
     <string name="main_tab_grammar">Grammar</string>
+    <string name="grammar_heatmap_title">Grammar Audios</string>
+    <string name="grammar_heatmap_to_listen_count">%1$d to listen</string>
+    <string name="grammar_heatmap_all_caught_up">All studied audios listened</string>
+    <string name="grammar_heatmap_play_queue">Play Queue</string>
+    <string name="grammar_heatmap_play_day">Play %1$d</string>
+    <string name="grammar_heatmap_legend">○ None · ◉ To Listen · ◐ Partial · ● Listened</string>
+    <string name="grammar_heatmap_day_empty">No matched grammar audios for this day</string>
+    <string name="grammar_heatmap_day_summary">%1$d of %2$d listened</string>
+    <string name="grammar_heatmap_status_to_listen">To listen</string>
+    <string name="grammar_heatmap_status_listened">Listened</string>
     <string name="grammar_setup_title">Add your grammar page</string>
     <string name="grammar_setup_body">The Grammar tab shows a grammar library page from your own server, so study progress and quizzes are the same here and in a browser. Paste the page\'s link to begin.</string>
     <string name="grammar_link_title">Grammar page link</string>
@@ -367,6 +377,14 @@
     <string name="reader_jump_back">Return to previous jump position</string>
     <string name="reader_jump_forward">Return to later jump position</string>
     <string name="reader_menu">Reader Menu</string>
+    <string name="reader_bottom_left_menu_description">Open reader menu</string>
+    <string name="reader_quick_vn_mode">VN / Paragraph Mode</string>
+    <string name="reader_quick_instant_text">Instant Text</string>
+    <string name="reader_quick_audio_bar">Audio Bar</string>
+    <string name="reader_quick_push_to_continue">Pause Each Screen</string>
+    <string name="reader_quick_close_book">Close Book</string>
+    <string name="sasayaki_dock_pause_mode">Pause</string>
+    <string name="sasayaki_dock_auto_mode">Auto</string>
     <string name="reader_go_to">Contents</string>
     <string name="reader_search" comment="Reader Contents panel tab label, distinct from dictionary search placeholder.">Search</string>
     <string name="reader_search_in_book">Search in this book</string>

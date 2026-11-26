@@ -633,7 +633,7 @@ internal class SasayakiPlaybackController(
             error = error,
             keepHasAudio = audioSourceRepository.playbackSource(playback) != null,
         )
-        updateMediaSentence(currentTime)
+        onMediaSentenceChanged(null)
     }
 
     private fun handlePlaybackCompleted() {
@@ -769,6 +769,7 @@ internal class SasayakiPlaybackController(
 }
 
 internal class SasayakiDeferredPlaybackCommand {
+    private var pendingToken: Any? = null
     private var pendingCommand: (() -> Boolean)? = null
 
     fun run(
@@ -777,21 +778,26 @@ internal class SasayakiDeferredPlaybackCommand {
         runPreparedCommand: () -> Boolean,
     ): Boolean {
         if (hasPreparedEngine) {
-            pendingCommand = null
+            cancel()
             return runPreparedCommand()
         }
-        val alreadyWaiting = pendingCommand != null
+        val alreadyWaiting = pendingToken != null
         pendingCommand = runPreparedCommand
         if (alreadyWaiting) return false
+        val request = Any()
+        pendingToken = request
         requestPlaybackEnvironment {
-            val command = pendingCommand ?: return@requestPlaybackEnvironment
+            if (pendingToken !== request) return@requestPlaybackEnvironment
+            val command = pendingCommand
+            pendingToken = null
             pendingCommand = null
-            command()
+            command?.invoke()
         }
         return false
     }
 
     fun cancel() {
+        pendingToken = null
         pendingCommand = null
     }
 }

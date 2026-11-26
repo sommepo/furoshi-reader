@@ -22,18 +22,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TravelExplore
@@ -42,7 +46,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.font.FontWeight
+import java.util.Locale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -369,6 +377,56 @@ internal fun rememberStableNavigationBarPadding(): Dp {
     return if (currentBottom > 0.dp) currentBottom else stableBottom
 }
 
+internal data class ReaderQuickToggles(
+    val paragraphMode: Boolean,
+    val onParagraphModeChange: (Boolean) -> Unit,
+    val instantText: Boolean,
+    val onInstantTextChange: (Boolean) -> Unit,
+    val hasAudio: Boolean,
+    val showAudioBar: Boolean,
+    val onShowAudioBarChange: (Boolean) -> Unit,
+    val pauseAtScreenEnd: Boolean,
+    val onPauseAtScreenEndChange: (Boolean) -> Unit,
+    val fontSize: Int,
+    val onFontSizeStep: (Int) -> Unit,
+    val onCloseBook: () -> Unit,
+)
+
+@Composable
+internal fun ReaderBottomLeftMenuTrigger(
+    colors: ReaderChromeColors,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .padding(start = 6.dp, bottom = 6.dp)
+            .size(56.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = Color(colors.menuContainer).copy(alpha = 0.30f),
+            border = BorderStroke(1.dp, Color(colors.infoText).copy(alpha = 0.25f)),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.size(44.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = stringResource(R.string.reader_bottom_left_menu_description),
+                    tint = Color(colors.infoText),
+                    modifier = Modifier
+                        .size(24.dp)
+                        .alpha(0.36f),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun BoxScope.ReaderBottomChrome(
     state: ReaderChromeState,
@@ -386,6 +444,7 @@ internal fun BoxScope.ReaderBottomChrome(
     onStatistics: (() -> Unit)?,
     onSasayaki: (() -> Unit)?,
     onTts: (() -> Unit)? = null,
+    quickToggles: ReaderQuickToggles? = null,
     metrics: ReaderBottomChromeMetrics,
     modifier: Modifier = Modifier,
 ) {
@@ -417,9 +476,10 @@ internal fun BoxScope.ReaderBottomChrome(
             onStatistics = onStatistics,
             onSasayaki = onSasayaki,
             onTts = onTts,
+            quickToggles = quickToggles,
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = metrics.horizontalPaddingDp.dp, bottom = metrics.menuBottomOffsetDp.dp),
+                .align(Alignment.BottomStart)
+                .padding(start = metrics.horizontalPaddingDp.dp, bottom = metrics.menuBottomOffsetDp.dp),
         )
     }
     Box(
@@ -530,6 +590,10 @@ internal fun ReaderBottomSafeProgress(
     focusMode: Boolean,
     sasayakiPlaybackControls: ReaderSasayakiBottomPlaybackControls,
     sasayakiPlaying: Boolean,
+    sasayakiSpeed: Float = 1f,
+    sasayakiPauseAtScreenEnd: Boolean = false,
+    onTogglePauseAtScreenEnd: (() -> Unit)? = null,
+    onOpenSasayakiSettings: (() -> Unit)? = null,
     onTapSafeArea: () -> Unit,
     onSasayakiSkipBackward: () -> Unit,
     onSasayakiTogglePlayback: () -> Unit,
@@ -543,10 +607,15 @@ internal fun ReaderBottomSafeProgress(
         focusMode = focusMode,
         progressDisplay = progressDisplay,
     )
+    val dockHeightDp = if (sasayakiPlaybackControls.visible) {
+        maxOf(metrics.bottomSafeAreaDp, sasayakiPlaybackControls.rowHeightDp + 16)
+    } else {
+        metrics.bottomSafeAreaDp
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(metrics.bottomSafeAreaDp.dp),
+            .height(dockHeightDp.dp),
     ) {
         Box(
             modifier = Modifier
@@ -554,91 +623,155 @@ internal fun ReaderBottomSafeProgress(
                 .clickable(onClick = onTapSafeArea),
         )
         if (sasayakiPlaybackControls.visible) {
-            Row(
+            val buttonSize = sasayakiPlaybackControls.rowHeightDp.coerceIn(48, 64)
+            val playButtonSize = (buttonSize + 6).coerceAtMost(68)
+            val iconSize = sasayakiPlaybackControls.iconSizeDp.coerceIn(22, 32)
+            Surface(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = sasayakiPlaybackControls.horizontalPaddingDp.dp)
-                    .height(sasayakiPlaybackControls.rowHeightDp.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .align(Alignment.BottomEnd)
+                    .padding(start = 66.dp, end = 12.dp, bottom = 8.dp)
+                    .widthIn(max = 420.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = Color(colors.menuContainer),
+                border = BorderStroke(readerBubbleBorderWidthDp(colors).dp, Color(colors.menuBorder)),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
-                if (sasayakiPlaybackControls.showRestartSentenceButton) {
-                    ReaderBottomSafePlaybackButton(
-                        controls = sasayakiPlaybackControls,
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (sasayakiPlaybackControls.showRestartSentenceButton) {
+                        ReaderDockIconButton(
+                            sizeDp = buttonSize,
+                            iconSizeDp = iconSize,
+                            colors = colors,
+                            icon = Icons.Rounded.Replay,
+                            contentDescription = stringResource(R.string.reader_restart_sentence),
+                            onClick = onRestartSentence,
+                        )
+                    }
+                    ReaderDockIconButton(
+                        sizeDp = buttonSize,
+                        iconSizeDp = iconSize,
                         colors = colors,
-                        icon = Icons.Rounded.Replay,
-                        contentDescription = stringResource(R.string.reader_restart_sentence),
-                        onClick = onRestartSentence,
+                        icon = if (sasayakiPlaybackControls.bindAudioToVisibleScreen && !sasayakiPlaybackControls.showRestartSentenceButton) {
+                            Icons.Rounded.Replay
+                        } else {
+                            Icons.Rounded.FastRewind
+                        },
+                        contentDescription = stringResource(
+                            if (sasayakiPlaybackControls.bindAudioToVisibleScreen) {
+                                R.string.sasayaki_replay_current_screen
+                            } else {
+                                R.string.sasayaki_rewind
+                            },
+                        ),
+                        onClick = onSasayakiSkipBackward,
                     )
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(colors.buttonContent).copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color(colors.menuBorder)),
+                        modifier = Modifier
+                            .size(playButtonSize.dp)
+                            .clickable(onClick = onSasayakiTogglePlayback),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (sasayakiPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (sasayakiPlaying) {
+                                    stringResource(R.string.sasayaki_pause)
+                                } else {
+                                    stringResource(R.string.sasayaki_play)
+                                },
+                                tint = Color(colors.buttonContent),
+                                modifier = Modifier.size((iconSize + 4).dp),
+                            )
+                        }
+                    }
+                    ReaderDockIconButton(
+                        sizeDp = buttonSize,
+                        iconSizeDp = iconSize,
+                        colors = colors,
+                        icon = Icons.Rounded.FastForward,
+                        contentDescription = stringResource(
+                            if (sasayakiPlaybackControls.bindAudioToVisibleScreen) {
+                                R.string.sasayaki_next_screen
+                            } else {
+                                R.string.sasayaki_fast_forward
+                            },
+                        ),
+                        onClick = onSasayakiSkipForward,
+                    )
+                    if (onTogglePauseAtScreenEnd != null && settings.viewMode == ReaderViewMode.Paginated && settings.paragraphMode) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (sasayakiPauseAtScreenEnd) {
+                                Color(colors.buttonContent).copy(alpha = 0.14f)
+                            } else {
+                                Color.Transparent
+                            },
+                            border = BorderStroke(1.dp, Color(colors.menuBorder)),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clickable(onClick = onTogglePauseAtScreenEnd),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (sasayakiPauseAtScreenEnd) {
+                                            R.string.sasayaki_dock_pause_mode
+                                        } else {
+                                            R.string.sasayaki_dock_auto_mode
+                                        },
+                                    ),
+                                    color = Color(colors.menuContent),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (sasayakiPauseAtScreenEnd) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                    if (onOpenSasayakiSettings != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clickable(onClick = onOpenSasayakiSettings)
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%.1fx", sasayakiSpeed),
+                                color = Color(colors.infoText),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                 }
-                ReaderBottomSafePlaybackButton(
-                    controls = sasayakiPlaybackControls,
-                    colors = colors,
-                    icon = if (sasayakiPlaybackControls.bindAudioToVisibleScreen) {
-                        Icons.Rounded.Replay
-                    } else {
-                        Icons.Rounded.FastRewind
-                    },
-                    contentDescription = stringResource(
-                        if (sasayakiPlaybackControls.bindAudioToVisibleScreen) {
-                            R.string.sasayaki_replay_current_screen
-                        } else {
-                            R.string.sasayaki_rewind
-                        },
-                    ),
-                    onClick = onSasayakiSkipBackward,
-                )
-                ReaderBottomSafePlaybackButton(
-                    controls = sasayakiPlaybackControls,
-                    colors = colors,
-                    icon = if (sasayakiPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (sasayakiPlaying) {
-                        stringResource(R.string.sasayaki_pause)
-                    } else {
-                        stringResource(R.string.sasayaki_play)
-                    },
-                    onClick = onSasayakiTogglePlayback,
-                )
-                ReaderBottomSafePlaybackButton(
-                    controls = sasayakiPlaybackControls,
-                    colors = colors,
-                    icon = Icons.Rounded.FastForward,
-                    contentDescription = stringResource(
-                        if (sasayakiPlaybackControls.bindAudioToVisibleScreen) {
-                            R.string.sasayaki_next_screen
-                        } else {
-                            R.string.sasayaki_fast_forward
-                        },
-                    ),
-                    onClick = onSasayakiSkipForward,
-                )
             }
-        }
-        if (progress.isNotBlank()) {
+        } else if (progress.isNotBlank()) {
             Text(
                 text = progress,
                 color = Color(colors.infoText),
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
-                textAlign = if (sasayakiPlaybackControls.visible) TextAlign.End else TextAlign.Center,
-                modifier = if (sasayakiPlaybackControls.visible) {
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxWidth()
-                        .padding(
-                            start = sasayakiPlaybackControls.widthDp.dp,
-                            end = sasayakiPlaybackControls.horizontalPaddingDp.dp,
-                        )
-                } else {
-                    Modifier.align(Alignment.Center)
-                },
+                textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center),
             )
         }
     }
 }
 
 @Composable
-private fun ReaderBottomSafePlaybackButton(
-    controls: ReaderSasayakiBottomPlaybackControls,
+private fun ReaderDockIconButton(
+    sizeDp: Int,
+    iconSizeDp: Int,
     colors: ReaderChromeColors,
     icon: ImageVector,
     contentDescription: String,
@@ -646,16 +779,15 @@ private fun ReaderBottomSafePlaybackButton(
 ) {
     Box(
         modifier = Modifier
-            .width(controls.buttonWidthDp.dp)
-            .height(controls.rowHeightDp.dp)
+            .size(sizeDp.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = Color(colors.infoText),
-            modifier = Modifier.size(controls.iconSizeDp.dp),
+            tint = Color(colors.buttonContent),
+            modifier = Modifier.size(iconSizeDp.dp),
         )
     }
 }
@@ -670,11 +802,12 @@ private fun ReaderMenuCard(
     onStatistics: (() -> Unit)?,
     onSasayaki: (() -> Unit)?,
     onTts: (() -> Unit)? = null,
+    quickToggles: ReaderQuickToggles? = null,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         modifier = modifier
-            .width(metrics.menuWidthDp.dp)
+            .width(maxOf(metrics.menuWidthDp, 268).dp)
             .readerChromeShadow(
                 elevationDp = colors.bubbleShadowElevationDp,
                 shadowColor = Color(colors.bubbleShadowColor),
@@ -697,6 +830,101 @@ private fun ReaderMenuCard(
         Column(
             modifier = Modifier.padding(vertical = metrics.menuVerticalPaddingDp.dp),
         ) {
+            if (quickToggles != null) {
+                ReaderQuickToggleSwitchRow(
+                    label = stringResource(R.string.reader_quick_vn_mode),
+                    checked = quickToggles.paragraphMode,
+                    colors = colors,
+                    metrics = metrics,
+                    onCheckedChange = quickToggles.onParagraphModeChange,
+                )
+                if (quickToggles.paragraphMode) {
+                    ReaderQuickToggleSwitchRow(
+                        label = stringResource(R.string.reader_quick_instant_text),
+                        checked = quickToggles.instantText,
+                        colors = colors,
+                        metrics = metrics,
+                        onCheckedChange = quickToggles.onInstantTextChange,
+                    )
+                }
+                if (quickToggles.hasAudio) {
+                    ReaderQuickToggleSwitchRow(
+                        label = stringResource(R.string.reader_quick_audio_bar),
+                        checked = quickToggles.showAudioBar,
+                        colors = colors,
+                        metrics = metrics,
+                        onCheckedChange = quickToggles.onShowAudioBarChange,
+                    )
+                    if (quickToggles.paragraphMode) {
+                        ReaderQuickToggleSwitchRow(
+                            label = stringResource(R.string.reader_quick_push_to_continue),
+                            checked = quickToggles.pauseAtScreenEnd,
+                            colors = colors,
+                            metrics = metrics,
+                            onCheckedChange = quickToggles.onPauseAtScreenEndChange,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = metrics.menuItemHorizontalPaddingDp.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.reader_appearance_font_size),
+                        color = Color(colors.menuContent),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(colors.buttonContent).copy(alpha = 0.1f),
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clickable { quickToggles.onFontSizeStep(-2) },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Remove,
+                                    contentDescription = null,
+                                    tint = Color(colors.menuContent),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${quickToggles.fontSize}",
+                            color = Color(colors.menuContent),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(colors.buttonContent).copy(alpha = 0.1f),
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clickable { quickToggles.onFontSizeStep(2) },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = Color(colors.menuContent),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = metrics.menuItemHorizontalPaddingDp.dp, vertical = 4.dp),
+                    color = Color(colors.menuBorder),
+                )
+            }
             readerBottomMenuVisualOrder(
                 showStatistics = onStatistics != null,
                 showSasayaki = onSasayaki != null,
@@ -785,7 +1013,55 @@ private fun ReaderMenuCard(
                     )
                 }
             }
+            if (quickToggles != null) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = metrics.menuItemHorizontalPaddingDp.dp),
+                    color = Color(colors.menuBorder),
+                )
+                ReaderMenuItem(
+                    text = stringResource(R.string.reader_quick_close_book),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = null,
+                            tint = Color(colors.menuContent),
+                        )
+                    },
+                    colors = colors,
+                    metrics = metrics,
+                    onClick = quickToggles.onCloseBook,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun ReaderQuickToggleSwitchRow(
+    label: String,
+    checked: Boolean,
+    colors: ReaderChromeColors,
+    metrics: ReaderBottomChromeMetrics,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = metrics.menuItemHorizontalPaddingDp.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            color = Color(colors.menuContent),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
     }
 }
 

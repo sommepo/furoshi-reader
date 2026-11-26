@@ -291,7 +291,7 @@ class MainShellUiTest {
 
         assertEquals(MainShellNavigationLayout.BottomBar, spec.navigationLayout)
         assertEquals(64, spec.compactNavigationHeightDp)
-        assertEquals(16, spec.pageHorizontalPaddingDp)
+        assertEquals(12, spec.pageHorizontalPaddingDp)
         assertEquals(2, spec.bookGridColumns(contentWidthDp = 360))
         assertEquals(4, spec.collapsedShelfPreviewColumns(contentWidthDp = 360))
         assertTrue(spec.collapsedShelfPreviewCoverWidthDp(contentWidthDp = 360) > 64)
@@ -339,8 +339,8 @@ class MainShellUiTest {
         val spec = MainShellLayoutSpec.forWidthDp(700)
 
         assertEquals(MainShellNavigationLayout.NavigationRail, spec.navigationLayout)
-        assertEquals(640, spec.contentMaxWidthDp)
-        assertEquals(3, spec.bookGridColumns(contentWidthDp = 640))
+        assertEquals(780, spec.contentMaxWidthDp)
+        assertEquals(4, spec.bookGridColumns(contentWidthDp = 700))
     }
 
     @Test

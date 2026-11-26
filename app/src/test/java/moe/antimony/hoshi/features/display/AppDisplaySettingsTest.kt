@@ -35,7 +35,7 @@ class AppDisplaySettingsTest {
             DisplayPalettePreset.DarkSepia to Triple(DisplayPaletteSlot.Dark, 0xFF17150FL, 0xFFF2E2C9L),
         )
         expected.forEach { (preset, colors) ->
-            val settings = AppDisplaySettings(autoSwitch = false).withSelectedPreset(colors.first, preset)
+            val settings = AppDisplaySettings(autoSwitch = false, eInkMode = false).withSelectedPreset(colors.first, preset)
             val resolved = resolveDisplaySettings(settings, false)
             assertEquals(colors.second, resolved.backgroundColor)
             assertEquals(colors.third, resolved.textColor)
@@ -45,6 +45,7 @@ class AppDisplaySettingsTest {
     @Test
     fun customInterfaceBrightnessBelongsToItsGroupAndColorsKeepAlpha() {
         val settings = AppDisplaySettings(
+            eInkMode = false,
             lightPalette = DisplayPaletteSelection(DisplayPalettePreset.Custom, 0x80111111, 0xAAEEEEEE, 0x40778899),
             darkPalette = DisplayPaletteSelection(DisplayPalettePreset.Custom, 0xCCEEEEEE, 0xFF111111, 0x7F445566),
         )
@@ -110,7 +111,7 @@ class AppDisplaySettingsTest {
 
     @Test
     fun manualEInkBrightnessIsIndependentAndRestoresPaletteOnExit() {
-        val original = AppDisplaySettings(autoSwitch = false)
+        val original = AppDisplaySettings(autoSwitch = false, eInkMode = false)
             .withSelectedPreset(DisplayPaletteSlot.Light, DisplayPalettePreset.Sepia)
             .copy(accentSource = DisplayAccentSource.Custom, accentSeed = 0xFF00796B)
         for (dark in listOf(false, true)) {

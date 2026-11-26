@@ -10,8 +10,8 @@ import org.junit.Test
 class ReaderDisplayUpdateTest {
     @Test fun choosingCustomGroupChangesPopupBrightnessWithoutReloadingReaderContent() {
         val custom = DisplayPaletteSelection(DisplayPalettePreset.Custom, 0xFF808080, 0xFFFFFFFF, 0xFFCCCCCC)
-        val display = AppDisplaySettings(autoSwitch = false, lightPalette = custom, darkPalette = custom)
-        val light = ReaderSettings(displaySettings = display)
+        val display = AppDisplaySettings(autoSwitch = false, eInkMode = false, lightPalette = custom, darkPalette = custom)
+        val light = ReaderSettings(eInkMode = false, displaySettings = display)
         val dark = light.copy(displaySettings = display.copy(manualPaletteSlot = DisplayPaletteSlot.Dark))
         for (systemDark in listOf(false, true)) {
             assertFalse(light.usesDarkInterface(systemDark))
@@ -43,7 +43,8 @@ class ReaderDisplayUpdateTest {
     }
 
     @Test fun systemNightChangeSelectsIndependentCustomColorsThroughExistingBridge() {
-        val settings = ReaderSettings(displaySettings = AppDisplaySettings(
+        val settings = ReaderSettings(eInkMode = false, displaySettings = AppDisplaySettings(
+            eInkMode = false,
             lightPalette = DisplayPaletteSelection(DisplayPalettePreset.Custom, 0xFFF0E0D0, 0xFF201000, 0xFF999999),
             darkPalette = DisplayPaletteSelection(DisplayPalettePreset.Custom, 0xFF102030, 0xFFD0E0F0, 0xFFCCCCCC),
         ))

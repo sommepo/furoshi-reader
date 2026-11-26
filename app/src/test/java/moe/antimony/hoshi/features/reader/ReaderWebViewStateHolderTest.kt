@@ -764,7 +764,7 @@ class ReaderWebViewStateHolderTest {
 
     @Test
     fun readerContentReloadKeyChangesForParagraphModeAndSplitSettings() {
-        val base = ReaderSettings()
+        val base = ReaderSettings(paragraphMode = false)
         val paragraph = base.copy(paragraphMode = true)
 
         assertFalse(base.readerContentReloadKey() == paragraph.readerContentReloadKey())
@@ -825,6 +825,7 @@ class ReaderWebViewStateHolderTest {
     fun readerAppearanceUpdateKeyTracksCustomContentColorsWithoutReloadingContent() {
         val base = ReaderSettings(
             theme = ReaderTheme.Custom,
+            eInkMode = false,
             customBackgroundColor = 0xFF112233,
             customTextColor = 0xFF445566,
         )
@@ -845,7 +846,7 @@ class ReaderWebViewStateHolderTest {
 
     @Test
     fun readerAppearanceUpdateKeyTracksCustomTextColorWithoutReloadingContent() {
-        val blue = ReaderSettings(theme = ReaderTheme.Custom, customTextColor = 0xFF5F8FFF)
+        val blue = ReaderSettings(theme = ReaderTheme.Custom, eInkMode = false, customTextColor = 0xFF5F8FFF)
         val red = blue.copy(customTextColor = 0xFFFF0000)
         val blueKey = readerAppearanceUpdateKey(blue, false, 0xFF111111, 0xFFFFFFFF)
         val redKey = readerAppearanceUpdateKey(red, false, 0xFF111111, 0xFFFFFFFF)

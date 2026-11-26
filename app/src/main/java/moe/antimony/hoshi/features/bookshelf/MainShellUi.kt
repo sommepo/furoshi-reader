@@ -100,11 +100,11 @@ data class MainShellLayoutSpec(
         fun forWidthDp(widthDp: Int): MainShellLayoutSpec = when {
             widthDp < MediumWidthBreakpointDp -> MainShellLayoutSpec(
                 navigationLayout = MainShellNavigationLayout.BottomBar,
-                pageHorizontalPaddingDp = 16,
+                pageHorizontalPaddingDp = 12,
                 contentMaxWidthDp = widthDp,
-                bookGridMinCellWidthDp = 148,
+                bookGridMinCellWidthDp = 132,
                 bookGridMaxColumns = 2,
-                bookGridSpacingDp = 16,
+                bookGridSpacingDp = 12,
                 compactNavigationHeightDp = 64,
                 shelfTitleTextStyle = MainShellTextStyle.TitleLarge,
                 shelfTitleFontWeight = MainShellFontWeight.SemiBold,
@@ -118,11 +118,11 @@ data class MainShellLayoutSpec(
             )
             widthDp < ExpandedWidthBreakpointDp -> MainShellLayoutSpec(
                 navigationLayout = MainShellNavigationLayout.NavigationRail,
-                pageHorizontalPaddingDp = 24,
-                contentMaxWidthDp = 640,
-                bookGridMinCellWidthDp = 176,
-                bookGridMaxColumns = 3,
-                bookGridSpacingDp = 20,
+                pageHorizontalPaddingDp = 20,
+                contentMaxWidthDp = 780,
+                bookGridMinCellWidthDp = 144,
+                bookGridMaxColumns = 4,
+                bookGridSpacingDp = 16,
                 compactNavigationHeightDp = 64,
                 shelfTitleTextStyle = MainShellTextStyle.TitleLarge,
                 shelfTitleFontWeight = MainShellFontWeight.SemiBold,

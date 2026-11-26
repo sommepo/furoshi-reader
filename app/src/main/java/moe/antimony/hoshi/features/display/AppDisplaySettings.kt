@@ -45,7 +45,7 @@ data class AppDisplaySettings(
     ),
     val accentSource: DisplayAccentSource = DisplayAccentSource.System,
     val accentSeed: Long = DefaultAccentSeed,
-    val eInkMode: Boolean = false,
+    val eInkMode: Boolean = true,
     val eInkDarkTheme: Boolean? = null,
     val migrationVersion: Int = 0,
 ) {

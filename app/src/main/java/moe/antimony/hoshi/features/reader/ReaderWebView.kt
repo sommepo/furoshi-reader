@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -2431,6 +2432,19 @@ fun ReaderWebView(
                             onTextSelected = handleTextSelected,
                             onClearLookupPopup = ::closeLookupPopupsAndSelection,
                             onReaderTapOutside = ::handleReaderTapOutside,
+                            onSasayakiVnBlankTap = ::handleSasayakiVnBlankTap,
+                            onSasayakiVnAdvanceScreen = ::advanceVisibleVnScreenAndPlay,
+                            onReplayAudio = if (ttsAvailable || sasayakiPlayer?.hasAudio == true) {
+                                {
+                                    if (ttsAvailable) {
+                                        ttsViewModel.playback.restartCurrentSentence()
+                                    } else {
+                                        sasayakiPlayer?.restartCurrentCue()
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                             onReaderInteraction = ::handleReaderInteraction,
                             onReaderInput = pageMeasurementScheduler::onForegroundActivity,
                             onImageTapped = ::openFullscreenImage,
@@ -2449,7 +2463,14 @@ fun ReaderWebView(
                                     chapterIndex = readerPosition.loadPosition.index,
                                 )
                             },
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = if (effectiveSettings.viewMode == ReaderViewMode.Paginated && effectiveSettings.paragraphMode && maxWidth >= 600.dp) {
+                                Modifier
+                                    .align(Alignment.Center)
+                                    .widthIn(max = 580.dp)
+                                    .fillMaxSize()
+                            } else {
+                                Modifier.fillMaxSize()
+                            },
                         )
                     }
                 }
@@ -2513,6 +2534,31 @@ fun ReaderWebView(
             focusMode = focusMode,
             sasayakiPlaybackControls = if (hasStartedTtsSession) sasayakiBottomPlaybackControls.copy(visible = sasayakiSettings.showReaderBottomPlaybackControls) else sasayakiBottomPlaybackControls,
             sasayakiPlaying = if (ttsAvailable) ttsState.playing else sasayakiPlayer?.isPlaying == true,
+            sasayakiSpeed = sasayakiPlayer?.rate ?: 1f,
+            sasayakiPauseAtScreenEnd = sasayakiSettings.pauseAtScreenEnd,
+            onTogglePauseAtScreenEnd = if (sasayakiPlayer?.hasAudio == true) {
+                {
+                    scope.launch {
+                        sasayakiSettingsRepository.update { current ->
+                            current.copy(pauseAtScreenEnd = !current.pauseAtScreenEnd)
+                        }
+                    }
+                }
+            } else {
+                null
+            },
+            onOpenSasayakiSettings = if (sasayakiSettings.enabled && bookRoot != null) {
+                {
+                    stateHolder.openSasayakiFromMenu(
+                        sasayakiDefaultSheetTab(
+                            hasAudio = sasayakiPlayer?.hasAudio == true,
+                            hasChapters = sasayakiAudiobookInfo.chapters.isNotEmpty(),
+                        ),
+                    )
+                }
+            } else {
+                null
+            },
             onTapSafeArea = ::handleReaderTapOutside,
             onSasayakiSkipBackward = { if (ttsAvailable) { if (sasayakiBottomSkipButtonActions.left == ReaderSasayakiBottomSkipButtonAction.Backward) ttsViewModel.playback.previous() else ttsViewModel.playback.next() } else performSasayakiBottomSkipAction(sasayakiBottomSkipButtonActions.left) },
             onSasayakiTogglePlayback = { if (ttsAvailable) ttsViewModel.playback.toggle() else handleSasayakiTogglePlayback() },
@@ -2541,7 +2587,7 @@ fun ReaderWebView(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
-        if (chromeVisibility.showBottomChrome) ReaderBottomChrome(
+        if (chromeVisibility.showBottomChrome || showReaderMenu) ReaderBottomChrome(
             state = chromeState,
             settings = effectiveSettings,
             layout = chromeLayout,
@@ -2568,9 +2614,61 @@ fun ReaderWebView(
             } else {
                 null
             },
+            quickToggles = ReaderQuickToggles(
+                paragraphMode = effectiveSettings.paragraphMode,
+                onParagraphModeChange = { enabled ->
+                    onReaderSettingsChange { current ->
+                        current.copy(
+                            viewMode = ReaderViewMode.Paginated,
+                            paragraphMode = enabled,
+                        )
+                    }
+                },
+                instantText = !effectiveSettings.textAnimation,
+                onInstantTextChange = { instant ->
+                    onReaderSettingsChange { current -> current.copy(textAnimation = !instant) }
+                },
+                hasAudio = sasayakiPlayer?.hasAudio == true || hasStartedTtsSession,
+                showAudioBar = sasayakiSettings.showReaderBottomPlaybackControls,
+                onShowAudioBarChange = { show ->
+                    scope.launch {
+                        sasayakiSettingsRepository.update { current ->
+                            current.copy(showReaderBottomPlaybackControls = show)
+                        }
+                    }
+                },
+                pauseAtScreenEnd = sasayakiSettings.pauseAtScreenEnd,
+                onPauseAtScreenEndChange = { pause ->
+                    scope.launch {
+                        sasayakiSettingsRepository.update { current ->
+                            current.copy(pauseAtScreenEnd = pause)
+                        }
+                    }
+                },
+                fontSize = effectiveSettings.fontSize,
+                onFontSizeStep = { delta ->
+                    onReaderSettingsChange { current ->
+                        current.copy(fontSize = (current.fontSize + delta).coerceIn(12, 48))
+                    }
+                },
+                onCloseBook = {
+                    stateHolder.dismissReaderMenu()
+                    closeReader()
+                },
+            ),
             metrics = bottomChromeMetrics,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
+        if (!showReaderMenu) {
+            ReaderBottomLeftMenuTrigger(
+                colors = readerChromeColors(effectiveSettings, systemDarkTheme),
+                onClick = {
+                    closeLookupPopupsAndSelection()
+                    stateHolder.toggleReaderMenu()
+                },
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
         if (showAppearance) {
             ReaderAppearanceSheet(
                 settings = readerSettings,

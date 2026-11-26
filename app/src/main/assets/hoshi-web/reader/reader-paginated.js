@@ -205,6 +205,33 @@ __HOSHI_READER_SASAYAKI_SCRIPT__
     if (targetScroll !== null && targetScroll !== undefined) return targetScroll;
     return this.sasayakiScrollForTarget((this.cueGeometryRanges.get(cueId) || [])[0]);
   },
+  firstSasayakiCueIdOnCurrentScreen: function() {
+    var context = this.getScrollContext();
+    var currentScroll = this.getPagePosition(context);
+    for (var entry of this.cueSourceRanges.entries()) {
+      var cueId = entry[0];
+      var targetScroll = this.sasayakiCueTargetScroll(entry[1] || cueId);
+      if (targetScroll !== null && targetScroll !== undefined && Math.abs(targetScroll - currentScroll) <= 1) {
+        return cueId;
+      }
+    }
+    return null;
+  },
+  lastSasayakiCueIdOnSameScreenAs: function(cue) {
+    if (!cue) return null;
+    var cueId = typeof cue === 'string' ? cue : cue.id;
+    var targetScroll = this.sasayakiCueTargetScroll(cue);
+    if (targetScroll === null || targetScroll === undefined) return cueId || null;
+    var lastId = cueId || null;
+    for (var entry of this.cueSourceRanges.entries()) {
+      var candidateId = entry[0];
+      var candidateScroll = this.sasayakiCueTargetScroll(entry[1] || candidateId);
+      if (candidateScroll !== null && candidateScroll !== undefined && Math.abs(candidateScroll - targetScroll) <= 1) {
+        lastId = candidateId;
+      }
+    }
+    return lastId;
+  },
   sasayakiMediaScrollForElement: function(element) {
     var context = this.getScrollContext();
     var rect = element.getBoundingClientRect();

@@ -37,8 +37,9 @@ class ReaderChromeTest {
 
     @Test
     fun globalWarmDarkPaletteKeepsWarmChromeEvenWhenSystemIsLight() {
-        val settings = ReaderSettings(displaySettings = moe.antimony.hoshi.features.display.AppDisplaySettings(
+        val settings = ReaderSettings(eInkMode = false, displaySettings = moe.antimony.hoshi.features.display.AppDisplaySettings(
             autoSwitch = false,
+            eInkMode = false,
             manualPaletteSlot = DisplayPaletteSlot.Dark,
                 darkPalette = moe.antimony.hoshi.features.display.DisplayPaletteSelection(
                 moe.antimony.hoshi.features.display.DisplayPalettePreset.DarkSepia,
@@ -51,9 +52,10 @@ class ReaderChromeTest {
 
     @Test
     fun globalCustomPaletteUpdatesInfoWithoutDependingOnLegacyProfileTheme() {
-        val settings = ReaderSettings(theme = ReaderTheme.Light, displaySettings =
+        val settings = ReaderSettings(theme = ReaderTheme.Light, eInkMode = false, displaySettings =
             moe.antimony.hoshi.features.display.AppDisplaySettings(
                 autoSwitch = false,
+                eInkMode = false,
                 manualPaletteSlot = DisplayPaletteSlot.Dark,
                 darkPalette = moe.antimony.hoshi.features.display.DisplayPaletteSelection(
                     preset = moe.antimony.hoshi.features.display.DisplayPalettePreset.Custom,
@@ -671,7 +673,8 @@ class ReaderChromeTest {
                 buttonWidthDp = 52,
                 iconSizeDp = 20,
                 horizontalPaddingDp = 18,
-                bindAudioToVisibleScreen = false,
+                bindAudioToVisibleScreen = true,
+                showRestartSentenceButton = true,
             ),
             readerSasayakiBottomPlaybackControls(
                 settings = SasayakiSettings(
@@ -713,7 +716,8 @@ class ReaderChromeTest {
                 buttonWidthDp = 40,
                 iconSizeDp = 18,
                 horizontalPaddingDp = 18,
-                bindAudioToVisibleScreen = false,
+                bindAudioToVisibleScreen = true,
+                showRestartSentenceButton = true,
             ),
             readerSasayakiBottomPlaybackControls(
                 settings = SasayakiSettings(
@@ -731,7 +735,8 @@ class ReaderChromeTest {
                 buttonWidthDp = 72,
                 iconSizeDp = 28,
                 horizontalPaddingDp = 18,
-                bindAudioToVisibleScreen = false,
+                bindAudioToVisibleScreen = true,
+                showRestartSentenceButton = true,
             ),
             readerSasayakiBottomPlaybackControls(
                 settings = SasayakiSettings(
@@ -854,28 +859,28 @@ class ReaderChromeTest {
 
     @Test
     fun usesThemeMatchedChromeColors() {
-        assertEquals(0xFAF8F0E2L, readerChromeColors(ReaderSettings(theme = ReaderTheme.Sepia), systemDark = true).buttonContainer)
-        assertEquals(0xE6141414L, readerChromeColors(ReaderSettings(theme = ReaderTheme.Dark), systemDark = false).buttonContainer)
+        assertEquals(0xFAF8F0E2L, readerChromeColors(ReaderSettings(theme = ReaderTheme.Sepia, eInkMode = false), systemDark = true).buttonContainer)
+        assertEquals(0xE6141414L, readerChromeColors(ReaderSettings(theme = ReaderTheme.Dark, eInkMode = false), systemDark = false).buttonContainer)
     }
 
     @Test
     fun invertedSepiaChromeUsesDarkInterfaceColorsInSystemDarkMode() {
         val colors = readerChromeColors(
-            ReaderSettings(theme = ReaderTheme.Sepia, sepiaInvertInDark = true),
+            ReaderSettings(theme = ReaderTheme.Sepia, eInkMode = false, sepiaInvertInDark = true),
             systemDark = true,
         )
 
         assertEquals(0xE6191713L, colors.buttonContainer)
         assertEquals(0xE6191713L, colors.menuContainer)
         assertEquals(0xE6, colors.buttonContainer ushr 24)
-        assertEquals(readerChromeColors(ReaderSettings(theme = ReaderTheme.Dark), systemDark = false).buttonContainer ushr 24, colors.buttonContainer ushr 24)
+        assertEquals(readerChromeColors(ReaderSettings(theme = ReaderTheme.Dark, eInkMode = false), systemDark = false).buttonContainer ushr 24, colors.buttonContainer ushr 24)
         assertEquals(0xFF4A4438L, colors.buttonBorder)
         assertEquals(0xFFF2E2C9L, colors.buttonContent)
     }
 
     @Test
     fun systemThemeChromeFollowsSystemDarkMode() {
-        val settings = ReaderSettings(theme = ReaderTheme.System)
+        val settings = ReaderSettings(theme = ReaderTheme.System, eInkMode = false)
 
         assertEquals(0xE6141414L, readerChromeColors(settings, systemDark = true).buttonContainer)
         assertEquals(0xFAFCFCFCL, readerChromeColors(settings, systemDark = false).buttonContainer)
@@ -883,7 +888,7 @@ class ReaderChromeTest {
 
     @Test
     fun lightReaderMenuUsesVisibleOutlineAgainstWhiteReaderBackground() {
-        val colors = readerChromeColors(ReaderSettings(theme = ReaderTheme.Light), systemDark = false)
+        val colors = readerChromeColors(ReaderSettings(theme = ReaderTheme.Light, eInkMode = false), systemDark = false)
 
         assertEquals(0xE6FFFFFFL, colors.menuBorder)
         assertEquals(0xE6FFFFFFL, colors.buttonBorder)
@@ -891,7 +896,7 @@ class ReaderChromeTest {
 
     @Test
     fun systemThemeChromeUsesSepiaColorsWhenSepiaIsEnabledAsLightTheme() {
-        val settings = ReaderSettings(theme = ReaderTheme.System, systemLightSepia = true)
+        val settings = ReaderSettings(theme = ReaderTheme.System, eInkMode = false, systemLightSepia = true)
 
         assertEquals(0xFAF8F0E2L, readerChromeColors(settings, systemDark = false).buttonContainer)
         assertEquals(0xE6141414L, readerChromeColors(settings, systemDark = true).buttonContainer)
@@ -902,6 +907,7 @@ class ReaderChromeTest {
         val colors = readerChromeColors(
             ReaderSettings(
                 theme = ReaderTheme.Custom,
+                eInkMode = false,
                 uiTheme = ReaderInterfaceTheme.Light,
                 customInfoColor = 0xFF778899,
             ),
@@ -914,9 +920,9 @@ class ReaderChromeTest {
 
     @Test
     fun nonEInkChromeUsesIosLikeGlassHighlightsAndShadows() {
-        val light = readerChromeColors(ReaderSettings(theme = ReaderTheme.Light), systemDark = false)
-        val sepia = readerChromeColors(ReaderSettings(theme = ReaderTheme.Sepia), systemDark = false)
-        val dark = readerChromeColors(ReaderSettings(theme = ReaderTheme.Dark), systemDark = false)
+        val light = readerChromeColors(ReaderSettings(theme = ReaderTheme.Light, eInkMode = false), systemDark = false)
+        val sepia = readerChromeColors(ReaderSettings(theme = ReaderTheme.Sepia, eInkMode = false), systemDark = false)
+        val dark = readerChromeColors(ReaderSettings(theme = ReaderTheme.Dark, eInkMode = false), systemDark = false)
 
         assertEquals(0xFAFCFCFCL, light.buttonContainer)
         assertEquals(0xFAFCFCFCL, light.menuContainer)

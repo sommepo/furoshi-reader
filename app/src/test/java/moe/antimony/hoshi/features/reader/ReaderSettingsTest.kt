@@ -81,8 +81,10 @@ class ReaderSettingsTest {
     @Test
     fun resolvedForDisplayProjectsDarkSepiaPresetColors() {
         val projected = ReaderSettings(
+            eInkMode = false,
             displaySettings = AppDisplaySettings(
                 autoSwitch = false,
+                eInkMode = false,
                 manualPaletteSlot = DisplayPaletteSlot.Dark,
                 darkPalette = DisplayPaletteSelection(DisplayPalettePreset.DarkSepia),
             ),
@@ -111,7 +113,10 @@ class ReaderSettingsTest {
     fun defaultsFollowIosFirstRunSettingsWithAndroidOverrides() {
         val settings = ReaderSettings()
 
-        assertFalse(settings.eInkMode)
+        assertTrue(settings.eInkMode)
+        assertTrue(settings.paragraphMode)
+        assertFalse(settings.textAnimation)
+        assertTrue(settings.paragraphClickAdvance)
         assertEquals(true, settings.verticalWriting)
         assertEquals(22, settings.fontSize)
         assertEquals(5, settings.horizontalPadding)
@@ -639,7 +644,7 @@ class ReaderSettingsTest {
 
     @Test
     fun systemReaderThemeCanUseSepiaAsLightThemeLikeIos() {
-        val settings = ReaderSettings(theme = ReaderTheme.System, systemLightSepia = true)
+        val settings = ReaderSettings(theme = ReaderTheme.System, eInkMode = false, systemLightSepia = true)
 
         assertEquals(0xFFF2E2C9, settings.backgroundColor(systemDark = false))
         assertEquals("#332A1B", settings.textColorCss(systemDark = false))
@@ -662,7 +667,7 @@ class ReaderSettingsTest {
 
     @Test
     fun sepiaCanInvertReaderColorsInSystemDarkModeLikeIos() {
-        val settings = ReaderSettings(theme = ReaderTheme.Sepia, sepiaInvertInDark = true)
+        val settings = ReaderSettings(theme = ReaderTheme.Sepia, eInkMode = false, sepiaInvertInDark = true)
 
         assertEquals(0xFF17150F, settings.backgroundColor(systemDark = true))
         assertEquals("#F2E2C9", settings.textColorCss(systemDark = true))
@@ -674,6 +679,7 @@ class ReaderSettingsTest {
     fun customReaderThemeUsesConfiguredContentColorsAndSeparateInterfaceTheme() {
         val settings = ReaderSettings(
             theme = ReaderTheme.Custom,
+            eInkMode = false,
             uiTheme = ReaderInterfaceTheme.Dark,
             customBackgroundColor = 0xFF112233,
             customTextColor = 0xFF445566,
@@ -691,6 +697,7 @@ class ReaderSettingsTest {
         val css = ReaderContentStyles.styleTag(
             settings = ReaderSettings(
                 theme = ReaderTheme.Custom,
+                eInkMode = false,
                 customBackgroundColor = 0x44112233,
                 customTextColor = 0x88445566,
             ),
@@ -705,6 +712,7 @@ class ReaderSettingsTest {
         val contentCss = ReaderContentStyles.styleTag(
             settings = ReaderSettings(
                 theme = ReaderTheme.Custom,
+                eInkMode = false,
                 uiTheme = ReaderInterfaceTheme.Light,
                 customBackgroundColor = 0xFFD0B2CA,
                 customTextColor = 0xFF5F8FFF,
@@ -794,7 +802,7 @@ class ReaderSettingsTest {
         assertTrue(css.contains("column-fill: auto !important"))
         assertTrue(css.contains("p.hoshi-paragraph"))
         assertTrue(css.contains(".hoshi-fragment + .hoshi-fragment"))
-        assertFalse(ReaderContentStyles.styleTag(ReaderSettings()).contains("p.hoshi-paragraph"))
+        assertFalse(ReaderContentStyles.styleTag(ReaderSettings(paragraphMode = false)).contains("p.hoshi-paragraph"))
         assertFalse(ReaderContentStyles.styleTag(ReaderSettings(viewMode = ReaderViewMode.Continuous, paragraphMode = true)).contains("p.hoshi-paragraph"))
     }
 

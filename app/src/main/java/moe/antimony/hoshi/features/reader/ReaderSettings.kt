@@ -84,7 +84,7 @@ internal fun Int.coerceReaderBottomSafeAreaDp(): Int {
 
 data class ReaderSettings(
     val theme: ReaderTheme = ReaderTheme.System,
-    val eInkMode: Boolean = false,
+    val eInkMode: Boolean = true,
     val uiTheme: ReaderInterfaceTheme = ReaderInterfaceTheme.System,
     val systemLightSepia: Boolean = false,
     val sepiaInvertInDark: Boolean = false,
@@ -99,12 +99,12 @@ data class ReaderSettings(
     val fontSize: Int = 22,
     val furiganaMode: FuriganaMode = FuriganaMode.Off,
     val viewMode: ReaderViewMode = ReaderViewMode.Paginated,
-    val paragraphMode: Boolean = false,
+    val paragraphMode: Boolean = true,
     val maxSentencesPerPage: Int = 0,
     val splitDialogue: Boolean = false,
     val textAnimation: Boolean = false,
     val textSpeed: Int = 35,
-    val paragraphClickAdvance: Boolean = false,
+    val paragraphClickAdvance: Boolean = true,
     val statisticsAutostartOnBookOpen: Boolean = false,
     val statisticsAutostartOnPageTurn: Boolean = false,
     val statisticsResetMinutes: Int = 0,

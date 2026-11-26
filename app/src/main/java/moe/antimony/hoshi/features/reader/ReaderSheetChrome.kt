@@ -11,9 +11,10 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -126,6 +127,7 @@ internal fun ReaderBottomPanel(
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .widthIn(max = 540.dp)
                 .fillMaxWidth()
                 .height(panelHeight),
             shape = BottomSheetDefaults.ExpandedShape,

@@ -23,5 +23,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Hoshi Reader"
+rootProject.name = "Furoshi Reader"
 include(":app")

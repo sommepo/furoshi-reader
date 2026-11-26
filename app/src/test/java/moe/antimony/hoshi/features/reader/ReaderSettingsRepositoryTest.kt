@@ -325,7 +325,7 @@ class ReaderSettingsRepositoryTest {
             val settings = repository.settings.first()
 
             assertEquals(ReaderTheme.System, settings.theme)
-            assertFalse(settings.eInkMode)
+            assertTrue(settings.eInkMode)
             assertFalse(settings.systemLightSepia)
             assertFalse(settings.sepiaInvertInDark)
             assertEquals(ReaderInterfaceTheme.System, settings.uiTheme)
@@ -344,7 +344,8 @@ class ReaderSettingsRepositoryTest {
             assertEquals(35, settings.textSpeed)
             assertEquals(0, settings.maxSentencesPerPage)
             assertFalse(settings.splitDialogue)
-            assertFalse(settings.paragraphClickAdvance)
+            assertTrue(settings.paragraphMode)
+            assertTrue(settings.paragraphClickAdvance)
             assertFalse(settings.textAnimation)
             assertFalse(settings.blurImages)
             assertFalse(settings.statisticsAutostartOnBookOpen)
