@@ -404,6 +404,27 @@
     <string name="reader_gallery">Gallery</string>
     <string name="reader_gallery_image">Gallery image</string>
     <string name="reader_no_images">No Images</string>
+    <string name="reader_next_page_image_hint">Image on next page</string>
+    <string name="study_tracker_settings_heading">Japanese-Study-Tracker &amp; Jiten</string>
+    <string name="study_tracker_settings_footer">Tracks only in-chapter progress (excluding preface, TOC, legal/colophon) and catches up automatically even while paused.</string>
+    <string name="study_tracker_url_label">Japanese-Study-Tracker URL</string>
+    <string name="jiten_api_key_label">Jiten API Key (optional)</string>
+    <string name="bookshelf_read_gallery_progress">%1$d of %2$d images unlocked so far</string>
+    <string name="bookshelf_read_gallery_empty">No illustrations reached yet — keep reading to unlock them.</string>
+    <string name="bookshelf_sort_difficulty_asc">Difficulty ↑</string>
+    <string name="bookshelf_sort_difficulty_desc">Difficulty ↓</string>
+    <string name="bookshelf_sort_words">Word Count</string>
+    <string name="bookshelf_sort_progress">Progress</string>
+    <string name="bookshelf_group_shelves">Shelves</string>
+    <string name="bookshelf_group_difficulty">Difficulty</string>
+    <string name="bookshelf_group_author">Author</string>
+    <string name="bookshelf_group_genre">Genre</string>
+    <string name="bookshelf_group_progress">Progress</string>
+    <string name="jiten_enrich_all">Enrich Jiten</string>
+    <string name="bookshelf_action_read_gallery">Gallery (Read So Far)</string>
+    <string name="bookshelf_action_enrich_jiten">Enrich with Jiten</string>
+    <string name="bookshelf_action_download_name_dict">Download Name Dictionary</string>
+    <string name="bookshelf_action_select_multiple">Select Multiple</string>
     <string name="reader_highlights">Highlights</string>
     <string name="reader_statistics" comment="Reader menu label, intentionally matching advanced statistics.">Statistics</string>
     <string name="reader_untitled_chapter">Untitled</string>

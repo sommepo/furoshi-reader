@@ -193,7 +193,7 @@ function loadMediaSemanticsContext({ fetch, counts, IntersectionObserver } = {})
             return result;
         },
     };
-    vm.runInNewContext(fs.readFileSync(readerMediaSemanticsUrl, 'utf8'), { window, document, URL });
+    vm.runInNewContext(fs.readFileSync(readerMediaSemanticsUrl, 'utf8'), { window, document, URL, setTimeout, clearTimeout });
     return { document, media: window.hoshiReaderMediaSemantics };
 }
 
@@ -254,22 +254,27 @@ function clickEvent() {
     };
 }
 
-test('shared media setup blurs, wraps, posts native image taps, and guards duplicate setup', () => {
+test('shared media setup blurs, wraps, advances page on tap, holds to unblur, and re-blurs on tap', async () => {
     const media = loadMediaSemantics();
     const messages = [];
+    let advanced = 0;
     const parent = new TestElement('p');
     const img = image();
     parent.appendChild(img);
 
+    const bridge = {
+        postMessage: (message) => messages.push(message),
+        advancePage: () => { advanced += 1; },
+    };
     media.setupReaderImage(img, 'images/pic.jpg', {
         blurImages: true,
         wrap: true,
-        imageBridge: { postMessage: (message) => messages.push(message) },
+        imageBridge: bridge,
     });
     media.setupReaderImage(img, 'images/pic.jpg', {
         blurImages: true,
         wrap: true,
-        imageBridge: { postMessage: (message) => messages.push(message) },
+        imageBridge: bridge,
     });
 
     assert.equal(img.classList.contains('blurred'), true);
@@ -277,15 +282,26 @@ test('shared media setup blurs, wraps, posts native image taps, and guards dupli
     assert.equal(parent.childNodes[0].classList.contains('blur-wrapper'), true);
     assert.equal(parent.childNodes[0].childNodes[0], img);
 
-    const revealClick = clickEvent();
-    img.dispatchEvent(revealClick);
-    assert.equal(revealClick.prevented, true);
-    assert.equal(revealClick.stopped, true);
-    assert.equal(img.classList.contains('blurred'), false);
+    // Tapping a blurred image progresses the page instead of unblurring or opening fullscreen.
+    const tapClick = clickEvent();
+    img.dispatchEvent(tapClick);
+    assert.equal(tapClick.prevented, true);
+    assert.equal(tapClick.stopped, true);
+    assert.equal(img.classList.contains('blurred'), true);
+    assert.equal(advanced, 1);
     assert.deepEqual(messages, []);
 
+    // Holding a blurred image unblurs it, and tapping it again re-blurs it.
+    img.dispatchEvent({ type: 'pointerdown', clientX: 10, clientY: 10 });
+    await new Promise((r) => setTimeout(r, 700));
+    img.dispatchEvent({ type: 'pointerup' });
+    assert.equal(img.classList.contains('blurred'), false);
+
+    // Wait past the trailing-click suppression window, then tap to re-blur.
+    await new Promise((r) => setTimeout(r, 260));
     img.dispatchEvent(clickEvent());
-    assert.deepEqual(messages, ['https://example.invalid/images/pic.jpg']);
+    assert.equal(img.classList.contains('blurred'), true);
+    assert.equal(advanced, 1);
 });
 
 test('whole-book blur updates loaded and pending images and keeps reveals when the setting is reapplied', async () => {
@@ -308,9 +324,16 @@ test('whole-book blur updates loaded and pending images and keeps reveals when t
     assert.ok(ready.parentNode.classList.contains('blur-wrapper'));
     assert.ok(svg.classList.contains('blurred'));
     assert.equal(gaiji.classList.contains('blurred'), false);
-    ready.dispatchEvent(clickEvent());
+    ready.dispatchEvent({ type: 'pointerdown', clientX: 0, clientY: 0 });
+    await new Promise((r) => setTimeout(r, 700));
+    ready.dispatchEvent({ type: 'pointerup' });
     media.setImageBlur(true);
     assert.equal(ready.classList.contains('blurred'), false);
+    await new Promise((r) => setTimeout(r, 260));
+    // Tap re-blurs it.
+    ready.dispatchEvent(clickEvent());
+    assert.equal(ready.classList.contains('blurred'), true);
+    // Tapping while blurred falls back to postMessage when advancePage is absent.
     ready.dispatchEvent(clickEvent());
     assert.deepEqual(messages, ['https://example.invalid/ready.png']);
     pending.onload();

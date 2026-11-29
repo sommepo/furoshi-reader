@@ -51,7 +51,9 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
@@ -65,6 +67,7 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Headphones
@@ -111,6 +114,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,7 +137,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.LocalHoshiUiDependencies
 import moe.antimony.hoshi.R
@@ -143,6 +149,9 @@ import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.BookReadingState
 import moe.antimony.hoshi.epub.BookSortOption
+import moe.antimony.hoshi.features.jiten.BookJitenMetadata
+import moe.antimony.hoshi.features.jiten.formatCompactWordCount
+import moe.antimony.hoshi.features.jiten.formatJitenDifficultyBadge
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.sync.DriveAuthStatus
 import moe.antimony.hoshi.features.sync.SyncDirection
@@ -206,6 +215,69 @@ fun BookshelfView(
     var showBulkDeleteConfirmation by remember { mutableStateOf(false) }
     var showShelfManagement by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val jitenByBookId by appContainer.bookJitenStore.metadataByBookId.collectAsStateWithLifecycle(
+        initialValue = emptyMap(),
+    )
+    var plexGroupBy by remember { mutableStateOf(BookshelfGroupBy.Shelves) }
+    var plexSortMode by remember { mutableStateOf(BookshelfSortMode.Recent) }
+    var readGalleryTarget by remember { mutableStateOf<BookEntry?>(null) }
+
+    fun enrichBook(entry: BookEntry) {
+        coroutineScope.launch {
+            snackbarHostState.showSnackbar("Looking up ${entry.displayTitle} on Jiten…")
+            val result = appContainer.bookJitenStore.enrichBookByTitle(entry.metadata.id, entry.displayTitle)
+            val msg = if (result != null) {
+                val badge = formatJitenDifficultyBadge(result.difficulty) ?: "Unrated"
+                val words = formatCompactWordCount(result.wordCount).takeIf { it.isNotEmpty() } ?: ""
+                "Jiten: ${result.displayTitle} ($badge${if (words.isNotEmpty()) " · $words" else ""})"
+            } else {
+                "No Jiten match found for ${entry.displayTitle}"
+            }
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    fun enrichBooks(entries: List<BookEntry>) {
+        if (entries.isEmpty()) {
+            coroutineScope.launch { snackbarHostState.showSnackbar("All books are already enriched with Jiten") }
+            return
+        }
+        coroutineScope.launch {
+            snackbarHostState.showSnackbar("Enriching ${entries.size} book(s) with Jiten…")
+            var matched = 0
+            for (entry in entries) {
+                val res = appContainer.bookJitenStore.enrichBookByTitle(entry.metadata.id, entry.displayTitle)
+                if (res != null) matched++
+            }
+            snackbarHostState.showSnackbar("Jiten enriched $matched of ${entries.size} book(s)")
+        }
+    }
+
+    fun downloadNameDict(entry: BookEntry) {
+        coroutineScope.launch {
+            snackbarHostState.showSnackbar("Fetching name dictionary for ${entry.displayTitle}…")
+            val zipResult = appContainer.bookJitenStore.downloadNameDictionaryZip(
+                bookId = entry.metadata.id,
+                bookTitle = entry.displayTitle,
+            )
+            if (zipResult == null) {
+                snackbarHostState.showSnackbar("No name dictionary available for ${entry.displayTitle}")
+                return@launch
+            }
+            val importedCount = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContainer.dictionaryRepository.importDictionary(ByteArrayInputStream(zipResult.second))
+                }.getOrElse { -1 }
+            }
+            val msg = if (importedCount > 0) {
+                "Imported name dictionary for ${entry.displayTitle}"
+            } else {
+                "Failed to import name dictionary for ${entry.displayTitle}"
+            }
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
 
     val importer = rememberLauncherForActivityResult(MultipleFileImportContent()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -406,12 +478,39 @@ fun BookshelfView(
             )
         },
         onDownloadBook = { booksViewModel.downloadBooks(listOf(it)) },
+        jitenByBookId = jitenByBookId,
+        plexGroupBy = plexGroupBy,
+        plexSortMode = plexSortMode,
+        onPlexGroupByChange = { plexGroupBy = it },
+        onPlexSortModeChange = { plexSortMode = it },
+        onEnrichAllWithJiten = {
+            val unenriched = uiState.bookEntries.filter { it.metadata.id !in jitenByBookId }
+            enrichBooks(unenriched.ifEmpty { uiState.bookEntries })
+        },
+        onEnrichSelectedWithJiten = {
+            val selected = uiState.bookEntries.filter { it.metadata.id in uiState.selectedBookIds }
+            enrichBooks(selected)
+        },
+        onOpenReadGallery = { readGalleryTarget = it },
+        onEnrichBookWithJiten = ::enrichBook,
+        onDownloadNameDict = ::downloadNameDict,
+        onSelectBookAndStartSelecting = { entry ->
+            booksViewModel.startSelecting()
+            booksViewModel.toggleSelectedBook(entry)
+        },
     )
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(16.dp),
+        )
+    }
+
+    readGalleryTarget?.let { entry ->
+        BookReadGalleryDialog(
+            entry = entry,
+            onDismiss = { readGalleryTarget = null },
         )
     }
 
@@ -981,6 +1080,17 @@ internal fun BooksTab(
     driveAuthStatus: DriveAuthStatus?,
     onSyncBook: (BookEntry, SyncDirection?) -> Unit,
     onDownloadBook: (BookEntry) -> Unit,
+    jitenByBookId: Map<String, BookJitenMetadata> = emptyMap(),
+    plexGroupBy: BookshelfGroupBy = BookshelfGroupBy.Shelves,
+    plexSortMode: BookshelfSortMode = BookshelfSortMode.Recent,
+    onPlexGroupByChange: (BookshelfGroupBy) -> Unit = {},
+    onPlexSortModeChange: (BookshelfSortMode) -> Unit = {},
+    onEnrichAllWithJiten: () -> Unit = {},
+    onEnrichSelectedWithJiten: () -> Unit = {},
+    onOpenReadGallery: (BookEntry) -> Unit = {},
+    onEnrichBookWithJiten: (BookEntry) -> Unit = {},
+    onDownloadNameDict: (BookEntry) -> Unit = {},
+    onSelectBookAndStartSelecting: (BookEntry) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val fileTaskBlocked = blockingProgressMessage != null
@@ -1070,7 +1180,119 @@ internal fun BooksTab(
                         horizontalArrangement = Arrangement.spacedBy(layoutSpec.bookGridSpacingDp.dp),
                         verticalArrangement = Arrangement.spacedBy(layoutSpec.bookGridVerticalSpacingDp.dp),
                     ) {
-                        val visibleSections = sections.filter { it.books.isNotEmpty() }
+                        item(
+                            key = "plexFilterBar",
+                            contentType = "plexFilterBar",
+                            span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) },
+                        ) {
+                            BookshelfPlexFilterBar(
+                                groupBy = plexGroupBy,
+                                sortMode = plexSortMode,
+                                horizontalPaddingDp = 0,
+                                onGroupByChange = onPlexGroupByChange,
+                                onSortModeChange = onPlexSortModeChange,
+                                onEnrichAllClick = onEnrichAllWithJiten,
+                            )
+                        }
+                        if (plexGroupBy != BookshelfGroupBy.Shelves) {
+                            val plexGroups = groupBooksPlex(
+                                books = bookEntries,
+                                jitenByBookId = jitenByBookId,
+                                groupBy = plexGroupBy,
+                                sortMode = plexSortMode,
+                                progressByBookId = bookProgressById,
+                            )
+                            plexGroups.forEach { group ->
+                                val plexSection = BookshelfSectionModel(
+                                    title = group.title,
+                                    books = group.books,
+                                    shelfName = "plex:${group.key}",
+                                    isCollapsible = true,
+                                    isReading = false,
+                                )
+                                val collapseKey = plexSection.collapseKey
+                                val isExpanded = collapseKey?.let { shelfExpansionState[it] } ?: true
+                                item(
+                                    key = "header:${plexSection.layoutKey}",
+                                    contentType = "sectionHeader",
+                                    span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) },
+                                ) {
+                                    BookshelfSectionHeader(
+                                        title = group.title,
+                                        count = group.books.size,
+                                        layoutSpec = layoutSpec,
+                                        isCollapsible = true,
+                                        isExpanded = isExpanded,
+                                        onToggle = {
+                                            collapseKey?.let { key ->
+                                                onShelfExpandedChange(key, !isExpanded)
+                                            }
+                                        },
+                                    )
+                                }
+                                if (isExpanded) {
+                                    items(
+                                        items = group.books,
+                                        key = { "${plexSection.layoutKey}:${it.metadata.id}" },
+                                        contentType = { "book" },
+                                    ) { entry ->
+                                        Box {
+                                            BookGridCell(
+                                                entry = entry,
+                                                progress = bookProgressById[entry.metadata.id] ?: 0.0,
+                                                downloadProgress = remoteImportProgressById[entry.metadata.id],
+                                                coverSource = coverSourcesById[entry.metadata.id],
+                                                coverMode = coverMode,
+                                                layoutSpec = layoutSpec,
+                                                isSelecting = isSelecting,
+                                                isSelected = entry.metadata.id in selectedBookIds,
+                                                enabled = !fileTaskBlocked,
+                                                jitenMetadata = jitenByBookId[entry.metadata.id],
+                                                onOpen = { onOpenBook(entry) },
+                                                onToggleSelected = { onToggleSelectedBook(entry) },
+                                                onLongPress = {
+                                                    if (!isSelecting) {
+                                                        onContextMenuTargetChange(bookContextMenuTarget(plexSection, entry))
+                                                    }
+                                                },
+                                            )
+                                            BookContextMenu(
+                                                entry = entry,
+                                                readingState = bookReadingStateById[entry.metadata.id] ?: BookReadingState(),
+                                                shelves = shelves,
+                                                currentShelfName = shelves.firstOrNull { entry.metadata.id in it.bookIds }?.name,
+                                                hideMove = false,
+                                                expanded = isBookContextMenuExpanded(contextMenuTarget, plexSection, entry),
+                                                onDismiss = { onContextMenuTargetChange(null) },
+                                                onMoveBook = onMoveBook,
+                                                onCreateShelfForBook = onCreateShelfForBook,
+                                                onMarkReadCandidate = onMarkReadCandidate,
+                                                onMarkUnreadCandidate = onMarkUnreadCandidate,
+                                                onRenameCandidate = onRenameCandidate,
+                                                onDeleteCandidate = onDeleteCandidate,
+                                                onExportCandidate = onExportCandidate,
+                                                profileState = profileState,
+                                                onSetBookProfile = onSetBookProfile,
+                                                syncSettings = syncSettings,
+                                                onSyncBook = onSyncBook,
+                                                onDownloadBook = onDownloadBook,
+                                                onOpenReadGallery = onOpenReadGallery,
+                                                onEnrichBookWithJiten = onEnrichBookWithJiten,
+                                                onDownloadNameDict = onDownloadNameDict,
+                                                onSelectBookAndStartSelecting = onSelectBookAndStartSelecting,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                        val visibleSections = sections.filter { it.books.isNotEmpty() }.map { section ->
+                            if (plexSortMode != BookshelfSortMode.Recent) {
+                                section.copy(books = sortBooksPlex(section.books, jitenByBookId, plexSortMode, bookProgressById))
+                            } else {
+                                section
+                            }
+                        }
                         val googleDriveIndex = googleDriveSectionInsertionIndex(visibleSections)
                         visibleSections.forEachIndexed { sectionIndex, section ->
                             if (sectionIndex == googleDriveIndex) {
@@ -1135,6 +1357,7 @@ internal fun BooksTab(
                                             isSelecting = isSelecting,
                                             isSelected = entry.metadata.id in selectedBookIds,
                                             enabled = !fileTaskBlocked,
+                                            jitenMetadata = jitenByBookId[entry.metadata.id],
                                             onOpen = { onOpenBook(entry) },
                                             onToggleSelected = { onToggleSelectedBook(entry) },
                                             onLongPress = {
@@ -1163,6 +1386,10 @@ internal fun BooksTab(
                                             syncSettings = syncSettings,
                                             onSyncBook = onSyncBook,
                                             onDownloadBook = onDownloadBook,
+                                            onOpenReadGallery = onOpenReadGallery,
+                                            onEnrichBookWithJiten = onEnrichBookWithJiten,
+                                            onDownloadNameDict = onDownloadNameDict,
+                                            onSelectBookAndStartSelecting = onSelectBookAndStartSelecting,
                                         )
                                     }
                                 }
@@ -1218,6 +1445,19 @@ internal fun BooksTab(
                                 onRemoteContextMenuTargetChange = onRemoteContextMenuTargetChange,
                             )
                         }
+                        }
+                    }
+                    if (isSelecting && selectedBookIds.isNotEmpty()) {
+                        BookshelfMultiSelectBar(
+                            selectedCount = selectedBookIds.size,
+                            shelves = shelves,
+                            onMoveSelectedBooks = onMoveSelectedBooks,
+                            onCreateShelfForSelectedBooks = onCreateShelfForSelectedBooks,
+                            onEnrichSelected = onEnrichSelectedWithJiten,
+                            onDeleteSelected = onDeleteSelectedBooks,
+                            onClearSelection = onClearSelection,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
                     }
                     if (pullRefreshEnabled) {
                         PullToRefreshDefaults.Indicator(
@@ -1502,6 +1742,7 @@ private fun BookGridCell(
     isSelecting: Boolean,
     isSelected: Boolean,
     enabled: Boolean,
+    jitenMetadata: BookJitenMetadata? = null,
     onOpen: () -> Unit,
     onToggleSelected: () -> Unit,
     onLongPress: () -> Unit,
@@ -1525,6 +1766,12 @@ private fun BookGridCell(
                 author = entry.metadata.author,
                 coverSource = coverSource,
                 coverMode = coverMode,
+            )
+            BookJitenBadgeRow(
+                metadata = jitenMetadata,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp),
             )
             if (isSelecting) {
                 Icon(
@@ -1704,6 +1951,10 @@ internal fun BookContextMenu(
     syncSettings: SyncSettings,
     onSyncBook: (BookEntry, SyncDirection?) -> Unit,
     onDownloadBook: (BookEntry) -> Unit,
+    onOpenReadGallery: (BookEntry) -> Unit = {},
+    onEnrichBookWithJiten: (BookEntry) -> Unit = {},
+    onDownloadNameDict: (BookEntry) -> Unit = {},
+    onSelectBookAndStartSelecting: (BookEntry) -> Unit = {},
 ) {
     var moveMenuExpanded by remember { mutableStateOf(false) }
     var syncMenuExpanded by remember { mutableStateOf(false) }
@@ -1723,6 +1974,40 @@ internal fun BookContextMenu(
         expanded = expanded && !moveMenuExpanded && !syncMenuExpanded && !profileMenuExpanded && !markMenuExpanded,
         onDismissRequest = onDismiss,
     ) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.bookshelf_action_read_gallery)) },
+            leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null) },
+            enabled = entry.metadata.epub != null,
+            onClick = {
+                onOpenReadGallery(entry)
+                onDismiss()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.bookshelf_action_enrich_jiten)) },
+            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+            onClick = {
+                onEnrichBookWithJiten(entry)
+                onDismiss()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.bookshelf_action_download_name_dict)) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null) },
+            onClick = {
+                onDownloadNameDict(entry)
+                onDismiss()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.bookshelf_action_select_multiple)) },
+            leadingIcon = { Icon(Icons.Rounded.CheckBox, contentDescription = null) },
+            onClick = {
+                onSelectBookAndStartSelecting(entry)
+                onDismiss()
+            },
+        )
+        HorizontalDivider()
         if (syncSettings.enabled && (syncSettings.provider == SyncProvider.Ttu || entry.metadata.epub == null)) {
             if (syncSettings.provider == SyncProvider.Ttu && syncSettings.mode == SyncMode.Manual) {
                 DropdownMenuItem(

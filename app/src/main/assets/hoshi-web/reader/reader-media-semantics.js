@@ -247,6 +247,37 @@
     liveBlurTargets.forEach(function(wrap, element) { applyImageBlur(element, wrap, enabled); });
   }
 
+  var HOLD_UNBLUR_MS = 650;
+
+  function showHoldUnblurRing(doc, clientX, clientY) {
+    removeHoldUnblurRing(doc);
+    if (!doc || !doc.createElement) return null;
+    var host = doc.createElement('div');
+    if (!host || !host.style) return null;
+    host.className = 'hoshi-blur-hold-ring';
+    host.style.cssText = 'position:fixed;z-index:2147483640;pointer-events:none;width:72px;height:72px;margin-left:-36px;margin-top:-36px;left:' + clientX + 'px;top:' + clientY + 'px;';
+    host.innerHTML =
+      '<svg width="72" height="72" viewBox="0 0 72 72">' +
+      '<circle cx="36" cy="36" r="30" fill="rgba(0,0,0,0.45)" stroke="rgba(255,255,255,0.28)" stroke-width="5"/>' +
+      '<circle class="hoshi-blur-hold-arc" cx="36" cy="36" r="30" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" ' +
+      'stroke-dasharray="188.5" stroke-dashoffset="188.5" transform="rotate(-90 36 36)" ' +
+      'style="transition:stroke-dashoffset ' + HOLD_UNBLUR_MS + 'ms linear;"/>' +
+      '</svg>';
+    (doc.body || doc.documentElement).appendChild(host);
+    var arc = host.querySelector('.hoshi-blur-hold-arc');
+    if (arc && typeof global.requestAnimationFrame === 'function') {
+      global.requestAnimationFrame(function() {
+        global.requestAnimationFrame(function() { arc.style.strokeDashoffset = '0'; });
+      });
+    }
+    return host;
+  }
+
+  function removeHoldUnblurRing(doc) {
+    if (!doc || !doc.querySelectorAll) return;
+    doc.querySelectorAll('.hoshi-blur-hold-ring').forEach(function(node) { node.remove(); });
+  }
+
   function setupReaderImage(element, src, options) {
     options = options || {};
     if (!element || !src || element.hoshiReaderImageSetup) return;
@@ -261,15 +292,90 @@
     } else if (options.blurImages) {
       applyImageBlur(blurElement, options.wrap, true);
     }
+
+    var holdTimer = null;
+    var suppressTrailingClickUntil = 0;
+    var holdStartX = 0;
+    var holdStartY = 0;
+
+    function cancelHold() {
+      if (holdTimer !== null) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+      removeHoldUnblurRing(documentForNode(element));
+    }
+
+    element.addEventListener('pointerdown', function(event) {
+      if (!blurElement.classList.contains('blurred')) return;
+      holdStartX = event.clientX || 0;
+      holdStartY = event.clientY || 0;
+      var doc = documentForNode(element);
+      showHoldUnblurRing(doc, holdStartX, holdStartY);
+      holdTimer = setTimeout(function() {
+        holdTimer = null;
+        suppressTrailingClickUntil = Date.now() + 250;
+        removeHoldUnblurRing(doc);
+        blurElement.classList.remove('blurred');
+        blurElement.setAttribute('data-hoshi-unblurred-by-hold', 'true');
+      }, HOLD_UNBLUR_MS);
+    });
+
+    element.addEventListener('pointermove', function(event) {
+      if (holdTimer === null) return;
+      var dx = (event.clientX || 0) - holdStartX;
+      var dy = (event.clientY || 0) - holdStartY;
+      if (dx * dx + dy * dy > 144) cancelHold();
+    });
+
+    element.addEventListener('pointerup', cancelHold);
+    element.addEventListener('pointercancel', cancelHold);
+
     element.addEventListener('click', function(event) {
       event.preventDefault();
       event.stopPropagation();
-      if (blurElement.classList.contains('blurred')) {
-        blurElement.classList.remove('blurred');
+      if (Date.now() < suppressTrailingClickUntil) {
+        suppressTrailingClickUntil = 0;
         return;
       }
-      postImageBridge(src, options.imageBridge, documentForNode(element));
+      if (blurElement.getAttribute('data-hoshi-unblurred-by-hold') === 'true') {
+        blurElement.removeAttribute('data-hoshi-unblurred-by-hold');
+        blurElement.classList.add('blurred');
+        return;
+      }
+      var doc = documentForNode(element);
+      var bridge = options.imageBridge || doc.defaultView?.HoshiReaderImage || global.HoshiReaderImage;
+      if (bridge && typeof bridge.advancePage === 'function') {
+        bridge.advancePage();
+      } else {
+        postImageBridge(src, options.imageBridge, doc);
+      }
     });
+  }
+
+  function hasImageOnNextPage(doc) {
+    doc = doc || global.document;
+    if (!doc || !doc.querySelectorAll) return false;
+    var vw = global.innerWidth || 0;
+    var vh = global.innerHeight || 0;
+    if (vw <= 0 || vh <= 0) return false;
+    var isVertical = !!(global.hoshiReader && typeof global.hoshiReader.isVertical === 'function' && global.hoshiReader.isVertical());
+    var candidates = Array.from(doc.querySelectorAll('img, svg'));
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (el.classList && (el.classList.contains('hoshi-text-color-image') || el.classList.contains('hoshi-blur-hold-ring'))) continue;
+      if (el.tagName && el.tagName.toLowerCase() === 'svg' && !el.querySelector('image')) continue;
+      var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (!rect || rect.width < 48 || rect.height < 48) continue;
+      if (isVertical) {
+        // Vertical RTL: next page is to the left of the current viewport (-vw .. 0).
+        if (rect.right > -vw - 4 && rect.left < -4 && rect.bottom > 0 && rect.top < vh) return true;
+      } else {
+        // Horizontal LTR: next page is to the right of the current viewport (vw .. 2*vw).
+        if (rect.left < vw * 2 + 4 && rect.right > vw + 4 && rect.bottom > 0 && rect.top < vh) return true;
+      }
+    }
+    return false;
   }
 
   // SVG image elements lack HTML's loading attribute. Observe the sized SVG viewport,
@@ -384,6 +490,7 @@
     loadImageReferenceCounts: loadImageReferenceCounts,
     shouldHoldMedia: shouldHoldMedia,
     setImageBlur: setImageBlur,
+    hasImageOnNextPage: hasImageOnNextPage,
     setupReaderImage: setupReaderImage,
     observeBookImagesAtReadingPosition: observeBookImagesAtReadingPosition,
     setupReaderImages: setupReaderImages

@@ -330,9 +330,19 @@ internal fun ChapterWebView(
                     "HoshiReaderRestore",
                 )
                 addJavascriptInterface(
-                    ReaderImageTapBridge(this) { sourceUrl ->
-                        if (acceptsReaderUpdates) currentOnImageTapped.value(sourceUrl)
-                    },
+                    ReaderImageTapBridge(
+                        webView = this,
+                        onImageTapped = { sourceUrl ->
+                            if (acceptsReaderUpdates) currentOnImageTapped.value(sourceUrl)
+                        },
+                        onAdvancePage = {
+                            if (acceptsReaderUpdates) {
+                                currentOnReaderInteraction.value()
+                                currentOnClearLookupPopup.value()
+                                currentOnNavigatePage.value(ReaderNavigationDirection.Forward)
+                            }
+                        },
+                    ),
                     "HoshiReaderImage",
                 )
                 ReaderLookupPopupWebBridge.install(this, readerPopupBridgeHolder, isActive = { acceptsReaderUpdates })
@@ -1571,11 +1581,19 @@ private class ReaderRestoreBridge(
 private class ReaderImageTapBridge(
     private val webView: WebView,
     private val onImageTapped: (String) -> Unit,
+    private val onAdvancePage: () -> Unit = {},
 ) {
     @JavascriptInterface
     fun postMessage(sourceUrl: String) {
         webView.post {
             onImageTapped(sourceUrl)
+        }
+    }
+
+    @JavascriptInterface
+    fun advancePage() {
+        webView.post {
+            onAdvancePage()
         }
     }
 }

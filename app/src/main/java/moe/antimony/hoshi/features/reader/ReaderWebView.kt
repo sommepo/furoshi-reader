@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.foundation.layout.widthIn
 import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
 import androidx.compose.material3.Text
@@ -503,6 +505,9 @@ fun ReaderWebView(
             stateHolder.readerPosition.displayedPosition.index,
             stateHolder.readerPosition.displayedPosition.progress,
         )
+    fun currentInChapterCharacter(
+        position: ReaderChapterPosition = stateHolder.readerPosition.displayedPosition,
+    ): Int = moe.antimony.hoshi.epub.inChapterCharacterCount(book, position.index, position.progress)
     fun currentChapterEndCharacter(): Int {
         return book.tocRangeAt(stateHolder.readerPosition.displayedPosition).endCharacter
     }
@@ -513,17 +518,17 @@ fun ReaderWebView(
         origin: ReaderChapterPosition = stateHolder.readerPosition.displayedPosition,
     ) {
         if (effectiveSettings.statisticsAutostartOnPageTurn) {
-            statisticsTracker?.startForPageTurnIfNeeded(book.characterCountAt(origin.index, origin.progress))
+            statisticsTracker?.startForPageTurnIfNeeded(currentInChapterCharacter(origin))
             syncStatisticsState()
         }
     }
     fun recordStatisticsAtDisplayedPosition() {
         if (applyingBookmark || bookDeleted) return
-        statisticsTracker?.update(currentDisplayedCharacter())
+        statisticsTracker?.update(currentInChapterCharacter())
         syncStatisticsState()
     }
     fun resetStatisticsBaseline() {
-        statisticsTracker?.resetBaseline(currentDisplayedCharacter())
+        statisticsTracker?.resetBaseline(currentInChapterCharacter())
         syncStatisticsState()
     }
     fun statisticsForSave(): ReadingSessions? {
@@ -537,6 +542,23 @@ fun ReaderWebView(
     fun saveReaderPosition(position: ReaderChapterPosition, statistics: ReadingSessions? = statisticsForSave()) {
         if (applyingBookmark || bookDeleted) return
         onSaveBookmark(position.index, position.progress, statistics)
+        val inChapterChars = currentInChapterCharacter(position)
+        val trackerIsPaused = statisticsTracker?.state?.isTracking != true
+        if (inChapterChars > 0) {
+            appContainer.appScope.launch {
+                val catchUp = appContainer.studyTrackerSyncRepository.syncInChapterProgress(
+                    bookId = bookId,
+                    bookTitle = book.title,
+                    inChapterChars = inChapterChars,
+                    includeLocalCatchUp = trackerIsPaused,
+                )
+                catchUp.localCatchUpSession?.let { session ->
+                    onSaveStatistics(session)
+                    statisticsTracker?.applySessions(session)
+                    syncStatisticsState()
+                }
+            }
+        }
     }
     fun saveCurrentDisplayedPosition() {
         saveReaderPosition(stateHolder.readerPosition.displayedPosition)
@@ -613,17 +635,17 @@ fun ReaderWebView(
         val tracker = statisticsTracker ?: return
         if (tracker.state.isTracking) {
             flushStatistics()
-            tracker.stop(currentDisplayedCharacter())
+            tracker.stop(currentInChapterCharacter())
             syncStatisticsState()
         } else {
-            tracker.start(currentDisplayedCharacter())
+            tracker.start(currentInChapterCharacter())
             syncStatisticsState()
         }
     }
     fun pauseStatisticsForLifecycleStop(): Boolean {
         val tracker = statisticsTracker ?: return false
         flushStatistics()
-        val paused = tracker.pause(currentDisplayedCharacter())
+        val paused = tracker.pause(currentInChapterCharacter())
         if (paused) {
             syncStatisticsState()
         }
@@ -632,20 +654,20 @@ fun ReaderWebView(
     fun resumeStatisticsForLifecycleStartIfNeeded() {
         if (!resumeStatisticsTrackingOnStart) return
         resumeStatisticsTrackingOnStart = false
-        statisticsTracker?.start(currentDisplayedCharacter())
+        statisticsTracker?.start(currentInChapterCharacter())
         syncStatisticsState()
     }
     val hasStatisticsBlockingModal = stateHolder.hasStatisticsBlockingSheet || fullscreenImage != null
     LaunchedEffect(statisticsTracker, hasStatisticsBlockingModal) {
         statisticsTracker?.setModalPaused(
             paused = hasStatisticsBlockingModal,
-            currentCharacter = currentDisplayedCharacter(),
+            currentCharacter = currentInChapterCharacter(),
         )
         syncStatisticsState()
     }
     LaunchedEffect(statisticsTracker, effectiveSettings.statisticsAutostartOnBookOpen) {
         if (effectiveSettings.statisticsAutostartOnBookOpen) {
-            statisticsTracker?.start(currentDisplayedCharacter())
+            statisticsTracker?.start(currentInChapterCharacter())
             syncStatisticsState()
         }
     }
@@ -654,7 +676,7 @@ fun ReaderWebView(
         if (tracker.state.isTracking) {
             while (tracker.state.isTracking) {
                 delay(1_000)
-                if (!applyingBookmark && !bookDeleted) tracker.update(currentDisplayedCharacter())
+                if (!applyingBookmark && !bookDeleted) tracker.update(currentInChapterCharacter())
                 syncStatisticsState()
             }
         }
@@ -2661,6 +2683,28 @@ fun ReaderWebView(
                     stateHolder.toggleReaderMenu()
                 },
                 modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
+        var nextPageHasImage by remember(book, stateHolder.webViewGeneration) { mutableStateOf(false) }
+        LaunchedEffect(webView, readerPosition.displayedPosition, pageLocation, stateHolder.isWebViewRestoring) {
+            val view = webView
+            if (view == null || stateHolder.isWebViewRestoring || effectiveSettings.viewMode.usesContinuousScroll) {
+                nextPageHasImage = false
+            } else {
+                view.evaluateJavascript("Boolean(window.hoshiReaderMediaSemantics && window.hoshiReaderMediaSemantics.hasImageOnNextPage())") { result ->
+                    nextPageHasImage = result?.trim() == "true"
+                }
+            }
+        }
+        if (nextPageHasImage) {
+            androidx.compose.material3.Icon(
+                imageVector = androidx.compose.material.icons.Icons.Rounded.Image,
+                contentDescription = stringResource(R.string.reader_next_page_image_hint),
+                tint = Color(readerChromeColors(effectiveSettings, systemDarkTheme).infoText).copy(alpha = 0.36f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = topInfoPadding + 6.dp, end = 16.dp)
+                    .size(20.dp),
             )
         }
         if (showAppearance) {

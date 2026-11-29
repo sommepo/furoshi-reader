@@ -20,7 +20,13 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import kotlinx.coroutines.launch
+import moe.antimony.hoshi.LocalHoshiUiDependencies
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -171,6 +177,9 @@ private fun StatisticsSettingsContent(
                 )
             }
         }
+        item(key = "study_tracker_jiten") {
+            StudyTrackerAndJitenSettingsSection()
+        }
         if (archiveSummary.hasArchivedData) {
             item(key = "archive") {
                 StatisticsSettingsSection(
@@ -219,6 +228,67 @@ private fun StatisticsSettingsContent(
             },
             onDismiss = { showResetTimePicker = false },
         )
+    }
+}
+
+@Composable
+private fun StudyTrackerAndJitenSettingsSection() {
+    val deps = LocalHoshiUiDependencies.current
+    val scope = rememberCoroutineScope()
+    val savedTrackerUrl by deps.bookJitenStore.studyTrackerUrl.collectAsStateWithLifecycle(initialValue = "")
+    val savedJitenKey by deps.bookJitenStore.jitenApiKey.collectAsStateWithLifecycle(initialValue = "")
+    var trackerDraft by remember(savedTrackerUrl) { mutableStateOf(savedTrackerUrl) }
+    var jitenKeyDraft by remember(savedJitenKey) { mutableStateOf(savedJitenKey) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    StatisticsSettingsSection(
+        title = stringResource(R.string.study_tracker_settings_heading),
+        footer = stringResource(R.string.study_tracker_settings_footer),
+    ) {
+        androidx.compose.foundation.layout.Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(
+                value = trackerDraft,
+                onValueChange = { trackerDraft = it },
+                label = { Text(stringResource(R.string.study_tracker_url_label)) },
+                placeholder = { Text("http://192.168.1.204:8788") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = jitenKeyDraft,
+                onValueChange = { jitenKeyDraft = it },
+                label = { Text(stringResource(R.string.jiten_api_key_label)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            androidx.compose.foundation.layout.Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            deps.bookJitenStore.setStudyTrackerUrl(trackerDraft)
+                            deps.bookJitenStore.setJitenApiKey(jitenKeyDraft)
+                            statusText = "Saved"
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            }
+            statusText?.let { msg ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 

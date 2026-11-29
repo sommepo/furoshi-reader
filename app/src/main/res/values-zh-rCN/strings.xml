@@ -399,6 +399,27 @@
     <string name="reader_gallery">图库</string>
     <string name="reader_gallery_image">图库图片</string>
     <string name="reader_no_images">没有图片</string>
+    <string name="reader_next_page_image_hint">下一页有插图</string>
+    <string name="study_tracker_settings_heading">Japanese-Study-Tracker 与 Jiten</string>
+    <string name="study_tracker_settings_footer">仅统计正文（排除序言、目录、版权页），即使计时器暂停也会自动补录阅读进度。</string>
+    <string name="study_tracker_url_label">Japanese-Study-Tracker 地址</string>
+    <string name="jiten_api_key_label">Jiten API 密钥（可选）</string>
+    <string name="bookshelf_read_gallery_progress">已解锁 %1$d / %2$d 张插图</string>
+    <string name="bookshelf_read_gallery_empty">尚未读到任何插图，继续阅读以解锁。</string>
+    <string name="bookshelf_sort_difficulty_asc">难度 ↑</string>
+    <string name="bookshelf_sort_difficulty_desc">难度 ↓</string>
+    <string name="bookshelf_sort_words">字数</string>
+    <string name="bookshelf_sort_progress">进度</string>
+    <string name="bookshelf_group_shelves">书架</string>
+    <string name="bookshelf_group_difficulty">难度</string>
+    <string name="bookshelf_group_author">作者</string>
+    <string name="bookshelf_group_genre">类型</string>
+    <string name="bookshelf_group_progress">进度</string>
+    <string name="jiten_enrich_all">Jiten 补全</string>
+    <string name="bookshelf_action_read_gallery">已读插图画廊</string>
+    <string name="bookshelf_action_enrich_jiten">用 Jiten 补全信息</string>
+    <string name="bookshelf_action_download_name_dict">下载人名辞典</string>
+    <string name="bookshelf_action_select_multiple">多选</string>
     <string name="reader_highlights">标注</string>
     <string name="reader_statistics" comment="Reader menu label, intentionally matching advanced statistics.">统计</string>
     <string name="reader_untitled_chapter">未命名</string>

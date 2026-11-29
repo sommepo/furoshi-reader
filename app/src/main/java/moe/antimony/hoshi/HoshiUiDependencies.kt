@@ -13,6 +13,7 @@ import moe.antimony.hoshi.features.audio.AudioRequestHandler
 import moe.antimony.hoshi.features.audio.LocalAudioRepository
 import moe.antimony.hoshi.features.backup.HoshiBackupRepository
 import moe.antimony.hoshi.features.dictionary.DictionarySettingsRepository
+import moe.antimony.hoshi.features.jiten.BookJitenStore
 import moe.antimony.hoshi.features.reader.ReaderBookDocumentCache
 import moe.antimony.hoshi.features.reader.ReaderPageCountRepository
 import moe.antimony.hoshi.features.reader.ReaderFontManager
@@ -20,6 +21,7 @@ import moe.antimony.hoshi.features.reader.ReaderSettingsRepository
 import moe.antimony.hoshi.features.sasayaki.SasayakiPlaybackServiceRuntime
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettingsRepository
 import moe.antimony.hoshi.features.statistics.StatisticsDateProvider
+import moe.antimony.hoshi.features.statistics.StudyTrackerSyncRepository
 import moe.antimony.hoshi.features.storage.StorageCleanupRepository
 import moe.antimony.hoshi.features.sync.GoogleDriveSyncManager
 import moe.antimony.hoshi.features.sync.GoogleDriveAuth
@@ -66,6 +68,8 @@ internal class HoshiUiDependencies @Inject constructor(
     private val updateSchedulerProvider: Lazy<UpdateScheduler>,
     private val profileRepositoryProvider: Lazy<ProfileRepository>,
     private val profileActivationServiceProvider: Lazy<ProfileActivationService>,
+    private val bookJitenStoreProvider: Lazy<BookJitenStore>,
+    private val studyTrackerSyncRepositoryProvider: Lazy<StudyTrackerSyncRepository>,
 ) {
     val appScope: CoroutineScope get() = appScopeProvider.get()
     val bookRepository: BookRepository get() = bookRepositoryProvider.get()
@@ -97,6 +101,8 @@ internal class HoshiUiDependencies @Inject constructor(
     val updateScheduler: UpdateScheduler get() = updateSchedulerProvider.get()
     val profileRepository: ProfileRepository get() = profileRepositoryProvider.get()
     val profileActivationService: ProfileActivationService get() = profileActivationServiceProvider.get()
+    val bookJitenStore: BookJitenStore get() = bookJitenStoreProvider.get()
+    val studyTrackerSyncRepository: StudyTrackerSyncRepository get() = studyTrackerSyncRepositoryProvider.get()
 }
 
 internal val LocalHoshiUiDependencies = staticCompositionLocalOf<HoshiUiDependencies> {
