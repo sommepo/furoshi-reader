@@ -38,12 +38,35 @@ class BookJitenStore @Inject constructor(
 
     val jitenApiKey: Flow<String> = dataStore.data.map { it[KEY_JITEN_API_KEY].orEmpty() }
 
+    val saveSyncUrl: Flow<String> = dataStore.data.map { it[KEY_SAVE_SYNC_URL].orEmpty() }
+
+    val saveSyncCode: Flow<String> = dataStore.data.map { it[KEY_SAVE_SYNC_CODE].orEmpty() }
+
     suspend fun setStudyTrackerUrl(url: String) {
         dataStore.edit { it[KEY_TRACKER_URL] = url.trim().trimEnd('/') }
     }
 
     suspend fun setJitenApiKey(key: String) {
         dataStore.edit { it[KEY_JITEN_API_KEY] = key.trim() }
+    }
+
+    suspend fun setSaveSyncConfig(url: String, code: String) {
+        dataStore.edit {
+            it[KEY_SAVE_SYNC_URL] = url.trim().trimEnd('/')
+            it[KEY_SAVE_SYNC_CODE] = code.trim()
+        }
+    }
+
+    suspend fun getOrCreateSaveSyncInstallId(): String {
+        val existing = dataStore.data.first()[KEY_SAVE_SYNC_INSTALL_ID].orEmpty()
+        if (existing.matches(Regex("^[0-9a-f]{16}$"))) return existing
+        val generated = java.security.SecureRandom().let { rng ->
+            val bytes = ByteArray(8)
+            rng.nextBytes(bytes)
+            bytes.joinToString("") { "%02x".format(it) }
+        }
+        dataStore.edit { it[KEY_SAVE_SYNC_INSTALL_ID] = generated }
+        return generated
     }
 
     suspend fun saveMetadata(bookId: String, metadata: BookJitenMetadata) {
@@ -108,5 +131,8 @@ class BookJitenStore @Inject constructor(
         val KEY_METADATA_JSON = stringPreferencesKey("jiten_book_metadata_json")
         val KEY_TRACKER_URL = stringPreferencesKey("study_tracker_url")
         val KEY_JITEN_API_KEY = stringPreferencesKey("jiten_api_key")
+        val KEY_SAVE_SYNC_URL = stringPreferencesKey("save_sync_url")
+        val KEY_SAVE_SYNC_CODE = stringPreferencesKey("save_sync_code")
+        val KEY_SAVE_SYNC_INSTALL_ID = stringPreferencesKey("save_sync_install_id")
     }
 }

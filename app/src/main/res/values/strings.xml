@@ -407,6 +407,8 @@
     <string name="reader_next_page_image_hint">Image on next page</string>
     <string name="study_tracker_settings_heading">Japanese-Study-Tracker &amp; Jiten</string>
     <string name="study_tracker_settings_footer">Tracks only in-chapter progress (excluding preface, TOC, legal/colophon) and catches up automatically even while paused.</string>
+    <string name="save_sync_url_label">Reader Save Sync URL (for auto-pull)</string>
+    <string name="save_sync_code_label">Reader Save Sync Code</string>
     <string name="study_tracker_url_label">Japanese-Study-Tracker URL</string>
     <string name="jiten_api_key_label">Jiten API Key (optional)</string>
     <string name="bookshelf_read_gallery_progress">%1$d of %2$d images unlocked so far</string>

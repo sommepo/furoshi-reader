@@ -237,8 +237,12 @@ private fun StudyTrackerAndJitenSettingsSection() {
     val scope = rememberCoroutineScope()
     val savedTrackerUrl by deps.bookJitenStore.studyTrackerUrl.collectAsStateWithLifecycle(initialValue = "")
     val savedJitenKey by deps.bookJitenStore.jitenApiKey.collectAsStateWithLifecycle(initialValue = "")
+    val savedSaveSyncUrl by deps.bookJitenStore.saveSyncUrl.collectAsStateWithLifecycle(initialValue = "")
+    val savedSaveSyncCode by deps.bookJitenStore.saveSyncCode.collectAsStateWithLifecycle(initialValue = "")
     var trackerDraft by remember(savedTrackerUrl) { mutableStateOf(savedTrackerUrl) }
     var jitenKeyDraft by remember(savedJitenKey) { mutableStateOf(savedJitenKey) }
+    var saveSyncUrlDraft by remember(savedSaveSyncUrl) { mutableStateOf(savedSaveSyncUrl) }
+    var saveSyncCodeDraft by remember(savedSaveSyncCode) { mutableStateOf(savedSaveSyncCode) }
     var statusText by remember { mutableStateOf<String?>(null) }
 
     StatisticsSettingsSection(
@@ -250,10 +254,27 @@ private fun StudyTrackerAndJitenSettingsSection() {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedTextField(
+                value = saveSyncUrlDraft,
+                onValueChange = { saveSyncUrlDraft = it },
+                label = { Text(stringResource(R.string.save_sync_url_label)) },
+                placeholder = { Text("http://100.72.163.64:8642") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = saveSyncCodeDraft,
+                onValueChange = { saveSyncCodeDraft = it },
+                label = { Text(stringResource(R.string.save_sync_code_label)) },
+                placeholder = { Text("XXXX-XXXX-XXXX") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
                 value = trackerDraft,
                 onValueChange = { trackerDraft = it },
                 label = { Text(stringResource(R.string.study_tracker_url_label)) },
-                placeholder = { Text("http://192.168.1.204:8788") },
+                placeholder = { Text("https://ser9.tail50cb7d.ts.net:8788") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
@@ -272,9 +293,11 @@ private fun StudyTrackerAndJitenSettingsSection() {
                 TextButton(
                     onClick = {
                         scope.launch {
+                            deps.bookJitenStore.setSaveSyncConfig(saveSyncUrlDraft, saveSyncCodeDraft)
                             deps.bookJitenStore.setStudyTrackerUrl(trackerDraft)
                             deps.bookJitenStore.setJitenApiKey(jitenKeyDraft)
-                            statusText = "Saved"
+                            val ok = deps.studyTrackerSyncRepository.pushSaveSyncNow()
+                            statusText = if (ok) "Synced to Reader Save Sync" else "Saved"
                         }
                     },
                 ) {
