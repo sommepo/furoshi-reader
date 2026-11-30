@@ -54,16 +54,26 @@ img.hoshi-text-color-image {
 .hoshi-gaiji-fallback::before {
     content: attr(data-hoshi-gaiji-alt);
 }
+img.block-img,
+svg,
+.blur-wrapper {
+    -webkit-touch-callout: none !important;
+    -webkit-user-select: none !important;
+    user-select: none !important;
+    -webkit-user-drag: none !important;
+}
 img.block-img.blurred,
 svg.blurred {
     filter: blur(24px) !important;
     clip-path: inset(0);
+    touch-action: none !important;
 }
 .blur-wrapper {
     display: table;
     margin: auto;
     line-height: 0;
     overflow: hidden;
+    touch-action: none !important;
 }
 svg {
     max-width: var(--hoshi-image-max-width, __HOSHI_IMAGE_MAX_WIDTH_FALLBACK__) !important;

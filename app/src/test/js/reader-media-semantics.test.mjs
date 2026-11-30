@@ -298,10 +298,17 @@ test('shared media setup blurs, wraps, advances page on tap, holds to unblur, an
     assert.equal(img.classList.contains('blurred'), false);
 
     // Wait past the trailing-click suppression window, then tap to re-blur.
-    await new Promise((r) => setTimeout(r, 260));
+    await new Promise((r) => setTimeout(r, 360));
     img.dispatchEvent(clickEvent());
     assert.equal(img.classList.contains('blurred'), true);
     assert.equal(advanced, 1);
+
+    // Holding an unblurred image via touchstart opens it in fullscreen via postMessage.
+    img.classList.remove('blurred');
+    img.dispatchEvent({ type: 'touchstart', touches: [{ clientX: 20, clientY: 20 }] });
+    await new Promise((r) => setTimeout(r, 700));
+    img.dispatchEvent({ type: 'touchend' });
+    assert.deepEqual(messages, ['https://example.invalid/images/pic.jpg']);
 });
 
 test('whole-book blur updates loaded and pending images and keeps reveals when the setting is reapplied', async () => {
@@ -329,7 +336,7 @@ test('whole-book blur updates loaded and pending images and keeps reveals when t
     ready.dispatchEvent({ type: 'pointerup' });
     media.setImageBlur(true);
     assert.equal(ready.classList.contains('blurred'), false);
-    await new Promise((r) => setTimeout(r, 260));
+    await new Promise((r) => setTimeout(r, 360));
     // Tap re-blurs it.
     ready.dispatchEvent(clickEvent());
     assert.equal(ready.classList.contains('blurred'), true);

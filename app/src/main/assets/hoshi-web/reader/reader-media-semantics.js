@@ -297,8 +297,10 @@
     var suppressTrailingClickUntil = 0;
     var holdStartX = 0;
     var holdStartY = 0;
+    var holdActive = false;
 
     function cancelHold() {
+      holdActive = false;
       if (holdTimer !== null) {
         clearTimeout(holdTimer);
         holdTimer = null;
@@ -306,30 +308,73 @@
       removeHoldUnblurRing(documentForNode(element));
     }
 
-    element.addEventListener('pointerdown', function(event) {
-      if (!blurElement.classList.contains('blurred')) return;
-      holdStartX = event.clientX || 0;
-      holdStartY = event.clientY || 0;
+    function startHold(clientX, clientY) {
+      if (holdActive) return;
+      var isBlurred = blurElement.classList.contains('blurred');
+      holdActive = true;
+      holdStartX = clientX || 0;
+      holdStartY = clientY || 0;
       var doc = documentForNode(element);
       showHoldUnblurRing(doc, holdStartX, holdStartY);
       holdTimer = setTimeout(function() {
         holdTimer = null;
-        suppressTrailingClickUntil = Date.now() + 250;
+        holdActive = false;
+        suppressTrailingClickUntil = Date.now() + 350;
         removeHoldUnblurRing(doc);
-        blurElement.classList.remove('blurred');
-        blurElement.setAttribute('data-hoshi-unblurred-by-hold', 'true');
+        if (isBlurred) {
+          blurElement.classList.remove('blurred');
+          blurElement.setAttribute('data-hoshi-unblurred-by-hold', 'true');
+        } else {
+          postImageBridge(src, options.imageBridge, doc);
+        }
       }, HOLD_UNBLUR_MS);
-    });
+    }
 
-    element.addEventListener('pointermove', function(event) {
-      if (holdTimer === null) return;
-      var dx = (event.clientX || 0) - holdStartX;
-      var dy = (event.clientY || 0) - holdStartY;
-      if (dx * dx + dy * dy > 144) cancelHold();
-    });
+    function moveHold(clientX, clientY) {
+      if (!holdActive || holdTimer === null) return;
+      var dx = (clientX || 0) - holdStartX;
+      var dy = (clientY || 0) - holdStartY;
+      if (dx * dx + dy * dy > 784) cancelHold();
+    }
 
-    element.addEventListener('pointerup', cancelHold);
-    element.addEventListener('pointercancel', cancelHold);
+    var targets = blurElement !== element ? [element, blurElement] : [element];
+    targets.forEach(function(target) {
+      target.addEventListener('contextmenu', function(event) {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      target.addEventListener('dragstart', function(event) {
+        event.preventDefault();
+      });
+      target.addEventListener('touchstart', function(event) {
+        var touch = event.touches && event.touches[0];
+        if (!touch) return;
+        startHold(touch.clientX, touch.clientY);
+      }, { passive: true });
+      target.addEventListener('touchmove', function(event) {
+        var touch = event.touches && event.touches[0];
+        if (!touch) return;
+        moveHold(touch.clientX, touch.clientY);
+      }, { passive: true });
+      target.addEventListener('touchend', cancelHold, { passive: true });
+      target.addEventListener('touchcancel', cancelHold, { passive: true });
+      target.addEventListener('pointerdown', function(event) {
+        if (event.pointerType === 'touch') return;
+        startHold(event.clientX, event.clientY);
+      });
+      target.addEventListener('pointermove', function(event) {
+        if (event.pointerType === 'touch') return;
+        moveHold(event.clientX, event.clientY);
+      });
+      target.addEventListener('pointerup', function(event) {
+        if (event.pointerType === 'touch') return;
+        cancelHold();
+      });
+      target.addEventListener('pointercancel', function(event) {
+        if (event.pointerType === 'touch') return;
+        cancelHold();
+      });
+    });
 
     element.addEventListener('click', function(event) {
       event.preventDefault();
