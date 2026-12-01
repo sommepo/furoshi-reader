@@ -79,8 +79,8 @@ android {
         applicationId = "moe.antimony.hoshi"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10503
-        versionName = "1.5.3"
+        versionCode = 10504
+        versionName = "1.5.4"
         releaseVersionCode?.let { versionCode = it }
         releaseVersionName?.let { versionName = it }
         buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")

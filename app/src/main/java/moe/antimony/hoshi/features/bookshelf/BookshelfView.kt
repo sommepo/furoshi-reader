@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -222,11 +223,16 @@ fun BookshelfView(
     var plexGroupBy by remember { mutableStateOf(BookshelfGroupBy.Shelves) }
     var plexSortMode by remember { mutableStateOf(BookshelfSortMode.Recent) }
     var readGalleryTarget by remember { mutableStateOf<BookEntry?>(null) }
+    var blurbTarget by remember { mutableStateOf<BookEntry?>(null) }
 
     fun enrichBook(entry: BookEntry) {
         coroutineScope.launch {
             snackbarHostState.showSnackbar("Looking up ${entry.displayTitle} on Jiten…")
-            val result = appContainer.bookJitenStore.enrichBookByTitle(entry.metadata.id, entry.displayTitle)
+            val result = appContainer.bookJitenStore.enrichBookByTitle(
+                bookId = entry.metadata.id,
+                title = entry.displayTitle,
+                fallbackAuthor = entry.metadata.author.orEmpty(),
+            )
             val msg = if (result != null) {
                 val badge = formatJitenDifficultyBadge(result.difficulty) ?: "Unrated"
                 val words = formatCompactWordCount(result.wordCount).takeIf { it.isNotEmpty() } ?: ""
@@ -247,7 +253,11 @@ fun BookshelfView(
             snackbarHostState.showSnackbar("Enriching ${entries.size} book(s) with Jiten…")
             var matched = 0
             for (entry in entries) {
-                val res = appContainer.bookJitenStore.enrichBookByTitle(entry.metadata.id, entry.displayTitle)
+                val res = appContainer.bookJitenStore.enrichBookByTitle(
+                    bookId = entry.metadata.id,
+                    title = entry.displayTitle,
+                    fallbackAuthor = entry.metadata.author.orEmpty(),
+                )
                 if (res != null) matched++
             }
             snackbarHostState.showSnackbar("Jiten enriched $matched of ${entries.size} book(s)")
@@ -492,6 +502,7 @@ fun BookshelfView(
             enrichBooks(selected)
         },
         onOpenReadGallery = { readGalleryTarget = it },
+        onOpenBlurb = { blurbTarget = it },
         onEnrichBookWithJiten = ::enrichBook,
         onDownloadNameDict = ::downloadNameDict,
         onSelectBookAndStartSelecting = { entry ->
@@ -511,6 +522,14 @@ fun BookshelfView(
         BookReadGalleryDialog(
             entry = entry,
             onDismiss = { readGalleryTarget = null },
+        )
+    }
+
+    blurbTarget?.let { entry ->
+        BookBlurbDialog(
+            entry = entry,
+            jitenMetadata = jitenByBookId[entry.metadata.id],
+            onDismiss = { blurbTarget = null },
         )
     }
 
@@ -1088,6 +1107,7 @@ internal fun BooksTab(
     onEnrichAllWithJiten: () -> Unit = {},
     onEnrichSelectedWithJiten: () -> Unit = {},
     onOpenReadGallery: (BookEntry) -> Unit = {},
+    onOpenBlurb: (BookEntry) -> Unit = {},
     onEnrichBookWithJiten: (BookEntry) -> Unit = {},
     onDownloadNameDict: (BookEntry) -> Unit = {},
     onSelectBookAndStartSelecting: (BookEntry) -> Unit = {},
@@ -1277,6 +1297,7 @@ internal fun BooksTab(
                                                 onSyncBook = onSyncBook,
                                                 onDownloadBook = onDownloadBook,
                                                 onOpenReadGallery = onOpenReadGallery,
+                                                onOpenBlurb = onOpenBlurb,
                                                 onEnrichBookWithJiten = onEnrichBookWithJiten,
                                                 onDownloadNameDict = onDownloadNameDict,
                                                 onSelectBookAndStartSelecting = onSelectBookAndStartSelecting,
@@ -1387,6 +1408,7 @@ internal fun BooksTab(
                                             onSyncBook = onSyncBook,
                                             onDownloadBook = onDownloadBook,
                                             onOpenReadGallery = onOpenReadGallery,
+                                            onOpenBlurb = onOpenBlurb,
                                             onEnrichBookWithJiten = onEnrichBookWithJiten,
                                             onDownloadNameDict = onDownloadNameDict,
                                             onSelectBookAndStartSelecting = onSelectBookAndStartSelecting,
@@ -1952,6 +1974,7 @@ internal fun BookContextMenu(
     onSyncBook: (BookEntry, SyncDirection?) -> Unit,
     onDownloadBook: (BookEntry) -> Unit,
     onOpenReadGallery: (BookEntry) -> Unit = {},
+    onOpenBlurb: (BookEntry) -> Unit = {},
     onEnrichBookWithJiten: (BookEntry) -> Unit = {},
     onDownloadNameDict: (BookEntry) -> Unit = {},
     onSelectBookAndStartSelecting: (BookEntry) -> Unit = {},
@@ -1974,6 +1997,14 @@ internal fun BookContextMenu(
         expanded = expanded && !moveMenuExpanded && !syncMenuExpanded && !profileMenuExpanded && !markMenuExpanded,
         onDismissRequest = onDismiss,
     ) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.bookshelf_action_blurb)) },
+            leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+            onClick = {
+                onOpenBlurb(entry)
+                onDismiss()
+            },
+        )
         DropdownMenuItem(
             text = { Text(stringResource(R.string.bookshelf_action_read_gallery)) },
             leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null) },

@@ -34,6 +34,12 @@ class BookJitenStore @Inject constructor(
         else runCatching { json.decodeFromString<Map<String, BookJitenMetadata>>(raw) }.getOrDefault(emptyMap())
     }
 
+    val blurbsByBookId: Flow<Map<String, BookBlurb>> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_BLURBS_JSON].orEmpty()
+        if (raw.isBlank()) emptyMap()
+        else runCatching { json.decodeFromString<Map<String, BookBlurb>>(raw) }.getOrDefault(emptyMap())
+    }
+
     val studyTrackerUrl: Flow<String> = dataStore.data.map { it[KEY_TRACKER_URL].orEmpty() }
 
     val jitenApiKey: Flow<String> = dataStore.data.map { it[KEY_JITEN_API_KEY].orEmpty() }
@@ -127,8 +133,41 @@ class BookJitenStore @Inject constructor(
         )
     }
 
+    suspend fun saveBlurb(bookId: String, blurb: BookBlurb) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_BLURBS_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, BookBlurb>>(it) }.getOrNull()
+            }.orEmpty()
+            prefs[KEY_BLURBS_JSON] = json.encodeToString(current + (bookId to blurb))
+        }
+    }
+
+    suspend fun fetchOrLoadBlurb(
+        bookId: String,
+        bookTitle: String,
+        author: String = "",
+        forceRefresh: Boolean = false,
+    ): BookBlurb? = withContext(ioDispatcher) {
+        if (!forceRefresh) {
+            val cached = blurbsByBookId.first()[bookId]
+            if (cached != null && cached.hasAny) return@withContext cached
+        }
+        val jiten = metadataByBookId.first()[bookId]
+        val fetched = JitenApiClient.fetchOfficialBlurb(
+            bookTitle = jiten?.originalTitle?.ifBlank { bookTitle } ?: bookTitle,
+            author = author.ifBlank { jiten?.author.orEmpty() },
+            anilistId = jiten?.anilistId,
+            jitenDescription = jiten?.description.orEmpty(),
+        )
+        if (fetched != null && fetched.hasAny) {
+            saveBlurb(bookId, fetched)
+        }
+        fetched
+    }
+
     private companion object {
         val KEY_METADATA_JSON = stringPreferencesKey("jiten_book_metadata_json")
+        val KEY_BLURBS_JSON = stringPreferencesKey("book_blurbs_json")
         val KEY_TRACKER_URL = stringPreferencesKey("study_tracker_url")
         val KEY_JITEN_API_KEY = stringPreferencesKey("jiten_api_key")
         val KEY_SAVE_SYNC_URL = stringPreferencesKey("save_sync_url")

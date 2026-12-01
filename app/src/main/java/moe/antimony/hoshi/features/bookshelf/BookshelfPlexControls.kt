@@ -49,6 +49,7 @@ import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.features.jiten.BookJitenMetadata
 import moe.antimony.hoshi.features.jiten.formatCompactWordCount
 import moe.antimony.hoshi.features.jiten.formatJitenDifficultyBadge
+import moe.antimony.hoshi.features.jiten.mapJitenGenreLabel
 import moe.antimony.hoshi.ui.HoshiDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 
@@ -103,6 +104,12 @@ internal fun sortBooksPlex(
     )
 }
 
+internal fun normalizeAuthorName(raw: String?): String =
+    raw.orEmpty()
+        .replace('\u3000', ' ')
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
 internal fun groupBooksPlex(
     books: List<BookEntry>,
     jitenByBookId: Map<String, BookJitenMetadata>,
@@ -127,13 +134,18 @@ internal fun groupBooksPlex(
         }
         BookshelfGroupBy.Author -> {
             sorted.groupBy { entry ->
-                jitenByBookId[entry.metadata.id]?.author?.takeIf { it.isNotBlank() } ?: "Unknown Author"
+                normalizeAuthorName(entry.metadata.author).ifBlank {
+                    normalizeAuthorName(jitenByBookId[entry.metadata.id]?.author)
+                }.ifBlank { "Unknown Author" }
             }.toSortedMap(compareBy<String> { it == "Unknown Author" }.thenBy { it.lowercase() })
         }
         BookshelfGroupBy.Genre -> {
             val map = linkedMapOf<String, MutableList<BookEntry>>()
             for (book in sorted) {
-                val genres = jitenByBookId[book.metadata.id]?.genres.orEmpty().ifEmpty { listOf("Untagged") }
+                val genres = jitenByBookId[book.metadata.id]?.genres.orEmpty()
+                    .map { mapJitenGenreLabel(it) }
+                    .distinct()
+                    .ifEmpty { listOf("Untagged") }
                 for (genre in genres) {
                     map.getOrPut(genre) { mutableListOf() } += book
                 }

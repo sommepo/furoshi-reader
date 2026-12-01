@@ -418,6 +418,12 @@
     <string name="bookshelf_group_genre">类型</string>
     <string name="bookshelf_group_progress">进度</string>
     <string name="jiten_enrich_all">Jiten 补全</string>
+    <string name="bookshelf_action_blurb">简介</string>
+    <string name="bookshelf_blurb_lang_en">English</string>
+    <string name="bookshelf_blurb_lang_ja">日本語</string>
+    <string name="bookshelf_blurb_empty">暂未找到该书简介。</string>
+    <string name="bookshelf_blurb_source">来源：%1$s</string>
+    <string name="bookshelf_blurb_refresh">刷新简介</string>
     <string name="bookshelf_action_read_gallery">已读插图画廊</string>
     <string name="bookshelf_action_enrich_jiten">用 Jiten 补全信息</string>
     <string name="bookshelf_action_download_name_dict">下载人名辞典</string>

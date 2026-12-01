@@ -121,11 +121,12 @@ internal object JitenApiClient {
         val links = (main["links"] as? JsonArray).orEmpty().mapNotNull { entry ->
             (entry as? JsonObject)?.get("url")?.jsonPrimitive?.contentOrNull?.trim()
         }
-        val genres = extractStringList(main["genres"])
+        val genres = extractStringList(main["genres"]).map { mapJitenGenreLabel(it) }.distinct()
         val tags = extractStringList(main["tags"])
         val author = main["author"]?.jsonPrimitive?.contentOrNull?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: fallbackAuthor.trim()
+        val description = cleanBlurbHtml(main["description"]?.jsonPrimitive?.contentOrNull.orEmpty())
         return BookJitenMetadata(
             deckId = deckId,
             originalTitle = main["originalTitle"]?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
@@ -141,8 +142,106 @@ internal object JitenApiClient {
             tags = tags,
             anilistId = extractAnilistIdFromLinks(links),
             coverUrl = main["coverName"]?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
+            description = description,
             syncedAtMillis = nowMillis,
         )
+    }
+
+    /**
+     * Fetches official blurbs (English and/or Japanese) from Jiten, AniList, and Google Books.
+     */
+    fun fetchOfficialBlurb(
+        bookTitle: String,
+        author: String = "",
+        anilistId: Int? = null,
+        jitenDescription: String = "",
+        nowMillis: Long = System.currentTimeMillis(),
+    ): BookBlurb? {
+        var english = ""
+        var japanese = ""
+        val sources = linkedSetOf<String>()
+
+        val cleanedJiten = cleanBlurbHtml(jitenDescription)
+        if (cleanedJiten.isNotBlank()) {
+            if (looksJapaneseText(cleanedJiten)) {
+                japanese = cleanedJiten
+            } else {
+                english = cleanedJiten
+            }
+            sources += "Jiten"
+        }
+
+        if (english.isBlank()) {
+            val anilistDesc = runCatching { fetchAnilistDescription(bookTitle, anilistId) }.getOrNull().orEmpty()
+            if (anilistDesc.isNotBlank()) {
+                if (looksJapaneseText(anilistDesc)) {
+                    if (japanese.isBlank()) japanese = anilistDesc
+                } else {
+                    english = anilistDesc
+                }
+                sources += "AniList"
+            }
+        }
+
+        if (japanese.isBlank() || english.isBlank()) {
+            val gbDesc = runCatching { fetchGoogleBooksDescription(bookTitle, author) }.getOrNull().orEmpty()
+            if (gbDesc.isNotBlank()) {
+                if (looksJapaneseText(gbDesc)) {
+                    if (japanese.isBlank()) {
+                        japanese = gbDesc
+                        sources += "Google Books"
+                    }
+                } else if (english.isBlank()) {
+                    english = gbDesc
+                    sources += "Google Books"
+                }
+            }
+        }
+
+        if (english.isBlank() && japanese.isBlank()) return null
+        return BookBlurb(
+            english = english,
+            japanese = japanese,
+            source = sources.joinToString(" / "),
+            updatedAtMillis = nowMillis,
+        )
+    }
+
+    private fun fetchAnilistDescription(bookTitle: String, anilistId: Int?): String {
+        val query = if (anilistId != null && anilistId > 0) {
+            """query (${'$'}id: Int) { Media(id: ${'$'}id) { description(asHtml: false) } }"""
+        } else {
+            """query (${'$'}search: String) { Media(search: ${'$'}search, type: MANGA) { description(asHtml: false) } }"""
+        }
+        val variables = if (anilistId != null && anilistId > 0) {
+            buildJsonObject { put("id", anilistId) }
+        } else {
+            buildJsonObject { put("search", bookTitle.trim()) }
+        }
+        val body = buildJsonObject {
+            put("query", query)
+            put("variables", variables)
+        }.toString()
+        val response = httpPostJson(AnilistGraphQlUrl, body)
+        val root = json.parseToJsonElement(response).jsonObject
+        val media = (root["data"] as? JsonObject)?.get("Media") as? JsonObject ?: return ""
+        return cleanBlurbHtml(media["description"]?.jsonPrimitive?.contentOrNull.orEmpty())
+    }
+
+    private fun fetchGoogleBooksDescription(bookTitle: String, author: String): String {
+        val queryText = listOf(bookTitle.trim(), author.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        if (queryText.length < 2) return ""
+        val encoded = URLEncoder.encode(queryText, "UTF-8")
+        val url = "https://www.googleapis.com/books/v1/volumes?q=$encoded&maxResults=3"
+        val response = httpGet(url, apiKey = "")
+        val root = json.parseToJsonElement(response).jsonObject
+        val items = root["items"] as? JsonArray ?: return ""
+        for (item in items) {
+            val info = (item as? JsonObject)?.get("volumeInfo") as? JsonObject ?: continue
+            val desc = cleanBlurbHtml(info["description"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            if (desc.length >= 24) return desc
+        }
+        return ""
     }
 
     private fun extractStringList(element: kotlinx.serialization.json.JsonElement?): List<String> {

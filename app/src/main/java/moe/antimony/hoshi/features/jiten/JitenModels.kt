@@ -19,6 +19,7 @@ data class BookJitenMetadata(
     val tags: List<String> = emptyList(),
     val anilistId: Int? = null,
     val coverUrl: String = "",
+    val description: String = "",
     val syncedAtMillis: Long = 0L,
 ) {
     val displayTitle: String
@@ -35,6 +36,16 @@ data class BookJitenMetadata(
                 else -> "Lv 5 · Advanced"
             }
         }
+}
+
+@Serializable
+data class BookBlurb(
+    val english: String = "",
+    val japanese: String = "",
+    val source: String = "",
+    val updatedAtMillis: Long = 0L,
+) {
+    val hasAny: Boolean get() = english.isNotBlank() || japanese.isNotBlank()
 }
 
 data class JitenSearchSuggestion(
@@ -65,3 +76,54 @@ internal fun extractAnilistIdFromLinks(urls: List<String>): Int? {
         regex.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 }
+
+private val JitenGenreNames = mapOf(
+    1 to "Action",
+    2 to "Adventure",
+    3 to "Comedy",
+    4 to "Drama",
+    5 to "Ecchi",
+    6 to "Fantasy",
+    7 to "Horror",
+    8 to "Mahou Shoujo",
+    9 to "Mecha",
+    10 to "Music",
+    11 to "Mystery",
+    12 to "Psychological",
+    13 to "Romance",
+    14 to "Sci-Fi",
+    15 to "Slice of Life",
+    16 to "Sports",
+    17 to "Supernatural",
+    18 to "Thriller",
+    19 to "Adult",
+)
+
+internal fun mapJitenGenreLabel(raw: String): String {
+    val trimmed = raw.trim()
+    val asInt = trimmed.toIntOrNull() ?: return trimmed
+    return JitenGenreNames[asInt] ?: trimmed
+}
+
+internal fun looksJapaneseText(text: String): Boolean {
+    val sample = text.trim()
+    if (sample.isEmpty()) return false
+    val jpCount = sample.count { ch ->
+        ch in '\u3040'..'\u309F' || ch in '\u30A0'..'\u30FF' || ch in '\u4E00'..'\u9FFF'
+    }
+    return jpCount >= 12 && jpCount.toDouble() / sample.length.toDouble() >= 0.15
+}
+
+internal fun cleanBlurbHtml(raw: String): String = raw
+    .replace(Regex("(?i)<br\\s*/?>"), "\n")
+    .replace(Regex("(?i)</p\\s*>"), "\n\n")
+    .replace(Regex("<[^>]+>"), "")
+    .replace("&quot;", "\"")
+    .replace("&amp;", "&")
+    .replace("&lt;", "<")
+    .replace("&gt;", ">")
+    .replace("&#39;", "'")
+    .replace("&apos;", "'")
+    .replace("&nbsp;", " ")
+    .replace(Regex("\n{3,}"), "\n\n")
+    .trim()

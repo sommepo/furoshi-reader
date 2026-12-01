@@ -423,6 +423,12 @@
     <string name="bookshelf_group_genre">Genre</string>
     <string name="bookshelf_group_progress">Progress</string>
     <string name="jiten_enrich_all">Enrich Jiten</string>
+    <string name="bookshelf_action_blurb">Blurb</string>
+    <string name="bookshelf_blurb_lang_en">English</string>
+    <string name="bookshelf_blurb_lang_ja">日本語</string>
+    <string name="bookshelf_blurb_empty">No blurb found yet for this book.</string>
+    <string name="bookshelf_blurb_source">Source: %1$s</string>
+    <string name="bookshelf_blurb_refresh">Refresh blurb</string>
     <string name="bookshelf_action_read_gallery">Gallery (Read So Far)</string>
     <string name="bookshelf_action_enrich_jiten">Enrich with Jiten</string>
     <string name="bookshelf_action_download_name_dict">Download Name Dictionary</string>
