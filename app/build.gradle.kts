@@ -79,8 +79,8 @@ android {
         applicationId = "moe.antimony.hoshi"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10504
-        versionName = "1.5.4"
+        versionCode = 10505
+        versionName = "1.5.5"
         releaseVersionCode?.let { versionCode = it }
         releaseVersionName?.let { versionName = it }
         buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
@@ -101,6 +101,20 @@ android {
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
             }
+        }
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("jack") {
+            dimension = "edition"
+            isDefault = true
+            buildConfigField("Boolean", "SHOW_GRAMMAR_TAB", "true")
+        }
+        create("anissa") {
+            dimension = "edition"
+            applicationIdSuffix = ".anissa"
+            buildConfigField("Boolean", "SHOW_GRAMMAR_TAB", "false")
         }
     }
 
@@ -336,10 +350,10 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
 }
 
 afterEvaluate {
-    tasks.named("preDebugBuild") {
+    tasks.matching { it.name.startsWith("pre") && it.name.endsWith("DebugBuild") }.configureEach {
         dependsOn(buildRustAndroidDebug)
     }
-    tasks.named("preReleaseBuild") {
+    tasks.matching { it.name.startsWith("pre") && it.name.endsWith("ReleaseBuild") }.configureEach {
         dependsOn(buildRustAndroidRelease)
     }
 }

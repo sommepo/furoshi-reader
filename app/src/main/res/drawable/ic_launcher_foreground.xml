@@ -4,13 +4,20 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Bold geometric 星 (Hoshi) mark in Furoshiki's white-on-Kon style -->
     <group
         android:scaleX="0.13200"
         android:scaleY="0.13200"
         android:translateX="20.208"
         android:translateY="20.208">
+        <!-- Top 日 radical -->
         <path
             android:fillColor="#FFFFFFFF"
-            android:pathData="M170,72 L316,96 L330,150 L184,126 Z M204,174 L272,174 L366,272 L366,322 L264,434 L176,434 L292,314 L292,284 Z M104,282 L168,282 L124,412 L60,412 Z M378,252 L438,252 L458,384 L398,384 Z" />
+            android:fillType="evenOdd"
+            android:pathData="M132,66 H380 V230 H132 Z M174,104 H338 V134 H174 Z M174,166 H338 V192 H174 Z" />
+        <!-- Bottom 生 radical: slanted ノ, center stem, and three horizontal bars -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M148,256 H194 L146,356 H102 Z M235,244 H277 V418 H235 Z M156,282 H404 V320 H156 Z M136,348 H386 V384 H136 Z M88,412 H424 V452 H88 Z" />
     </group>
 </vector>

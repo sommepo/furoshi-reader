@@ -134,13 +134,15 @@ fun AppShell(
     var dictionaryFocusRequestKey by rememberSaveable { mutableIntStateOf(0) }
     val sasayakiSettingsLoader = sasayakiSettingsRepository.settings.rememberSettingsLoader()
     val currentSasayakiSettingsLoader by rememberUpdatedState(sasayakiSettingsLoader)
-    val visibleMainTabs = listOf(
-        MainTab.Books,
-        MainTab.Grammar,
-        MainTab.Dictionary,
-        MainTab.Statistics,
-        MainTab.Settings,
-    )
+    val visibleMainTabs = buildList {
+        add(MainTab.Books)
+        if (moe.antimony.hoshi.BuildConfig.SHOW_GRAMMAR_TAB) {
+            add(MainTab.Grammar)
+        }
+        add(MainTab.Dictionary)
+        add(MainTab.Statistics)
+        add(MainTab.Settings)
+    }
 
     fun updateSasayakiSettings(update: (SasayakiSettings) -> SasayakiSettings) {
         scope.launch {
