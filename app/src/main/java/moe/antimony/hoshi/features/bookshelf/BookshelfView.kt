@@ -359,6 +359,40 @@ fun BookshelfView(
         booksViewModel.onBookshelfVisible()
     }
 
+    LaunchedEffect(refreshKey, uiState.bookEntries.size) {
+        if (!moe.antimony.hoshi.BuildConfig.ENABLE_JACK_DEVICE_SYNC || uiState.bookEntries.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val remoteMap = appContainer.studyTrackerSyncRepository.pullAllRemoteProgress()
+        if (remoteMap.isEmpty()) return@LaunchedEffect
+        val localInstallId = appContainer.studyTrackerSyncRepository.currentInstallId()
+        var updatedAny = false
+        for (entry in uiState.bookEntries) {
+            val syncKey = moe.antimony.hoshi.features.statistics.normalizeBookSyncKey(entry.displayTitle)
+            val remote = remoteMap[syncKey] ?: continue
+            appContainer.studyTrackerSyncRepository.adoptRemoteHighWater(
+                bookId = entry.metadata.id,
+                remoteHighWaterChars = remote.highWaterInChapterChars,
+            )
+            val localBookmark = appContainer.bookRepository.loadBookmark(entry.root)
+            if (moe.antimony.hoshi.features.statistics.shouldApplyRemoteProgress(localBookmark, remote, localInstallId)) {
+                appContainer.bookRepository.saveBookmark(
+                    entry.root,
+                    moe.antimony.hoshi.epub.Bookmark(
+                        chapterIndex = remote.chapterIndex,
+                        progress = remote.progress,
+                        characterCount = remote.characterCount,
+                        lastModified = moe.antimony.hoshi.features.statistics.unixMillisToAppleSeconds(remote.updatedAtMillis),
+                    ),
+                )
+                updatedAny = true
+            }
+        }
+        if (updatedAny) {
+            booksViewModel.onBookshelfVisible()
+        }
+    }
+
     LaunchedEffect(syncSettings.enabled, syncSettings.provider, refreshKey) {
         driveAuthStatus = if (syncSettings.enabled) {
             appContainer.googleDriveAuth.status()

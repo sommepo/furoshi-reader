@@ -543,9 +543,10 @@ fun ReaderWebView(
         if (applyingBookmark || bookDeleted) return
         onSaveBookmark(position.index, position.progress, statistics)
         val inChapterChars = currentInChapterCharacter(position)
+        val totalChars = book.characterCountAt(position.index, position.progress)
         val trackerIsPaused = statisticsTracker?.state?.isTracking != true
-        if (inChapterChars > 0) {
-            appContainer.appScope.launch {
+        appContainer.appScope.launch {
+            if (inChapterChars > 0) {
                 val catchUp = appContainer.studyTrackerSyncRepository.syncInChapterProgress(
                     bookId = bookId,
                     bookTitle = book.title,
@@ -556,6 +557,53 @@ fun ReaderWebView(
                     onSaveStatistics(session)
                     statisticsTracker?.applySessions(session)
                     syncStatisticsState()
+                }
+            }
+            if (moe.antimony.hoshi.BuildConfig.ENABLE_JACK_DEVICE_SYNC) {
+                appContainer.studyTrackerSyncRepository.pushBookProgress(
+                    bookId = bookId,
+                    bookTitle = book.title,
+                    chapterIndex = position.index,
+                    progress = position.progress,
+                    characterCount = totalChars,
+                    inChapterChars = inChapterChars,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(bookId, bookRoot) {
+        if (!moe.antimony.hoshi.BuildConfig.ENABLE_JACK_DEVICE_SYNC || book.chapters.isEmpty()) return@LaunchedEffect
+        val remoteMap = appContainer.studyTrackerSyncRepository.pullAllRemoteProgress()
+        val syncKey = moe.antimony.hoshi.features.statistics.normalizeBookSyncKey(book.title)
+        val remote = remoteMap[syncKey] ?: return@LaunchedEffect
+        appContainer.studyTrackerSyncRepository.adoptRemoteHighWater(bookId, remote.highWaterInChapterChars)
+        val localInstallId = appContainer.studyTrackerSyncRepository.currentInstallId()
+        val localBookmark = bookRoot?.let { bookRepository.loadBookmark(it) }
+        if (moe.antimony.hoshi.features.statistics.shouldApplyRemoteProgress(localBookmark, remote, localInstallId)) {
+            val targetIndex = remote.chapterIndex.coerceIn(0, book.chapters.lastIndex)
+            val targetProgress = remote.progress.coerceIn(0.0, 1.0)
+            val currentPos = stateHolder.readerPosition.displayedPosition
+            if (currentPos.index != targetIndex || kotlin.math.abs(currentPos.progress - targetProgress) > 0.002) {
+                applyingBookmark = true
+                try {
+                    stateHolder.jumpToWithHistory(ReaderChapterPosition(targetIndex, targetProgress), null)
+                    resetStatisticsBaseline()
+                    bookRoot?.let { root ->
+                        bookRepository.saveBookmark(
+                            root,
+                            moe.antimony.hoshi.epub.Bookmark(
+                                chapterIndex = targetIndex,
+                                progress = targetProgress,
+                                characterCount = remote.characterCount.coerceAtLeast(
+                                    book.characterCountAt(targetIndex, targetProgress),
+                                ),
+                                lastModified = moe.antimony.hoshi.features.statistics.unixMillisToAppleSeconds(remote.updatedAtMillis),
+                            ),
+                        )
+                    }
+                } finally {
+                    applyingBookmark = false
                 }
             }
         }

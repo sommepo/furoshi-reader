@@ -79,8 +79,8 @@ android {
         applicationId = "moe.antimony.hoshi"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10505
-        versionName = "1.5.5"
+        versionCode = 10506
+        versionName = "1.5.6"
         releaseVersionCode?.let { versionCode = it }
         releaseVersionName?.let { versionName = it }
         buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
@@ -110,11 +110,13 @@ android {
             dimension = "edition"
             isDefault = true
             buildConfigField("Boolean", "SHOW_GRAMMAR_TAB", "true")
+            buildConfigField("Boolean", "ENABLE_JACK_DEVICE_SYNC", "true")
         }
         create("anissa") {
             dimension = "edition"
             applicationIdSuffix = ".anissa"
             buildConfigField("Boolean", "SHOW_GRAMMAR_TAB", "false")
+            buildConfigField("Boolean", "ENABLE_JACK_DEVICE_SYNC", "false")
         }
     }
 
